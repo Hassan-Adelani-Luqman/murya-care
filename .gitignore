@@ -1,0 +1,32 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+
+# Local databases
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+
+# WHO PDFs are copyrighted: download them locally, never commit them
+data/raw_guidelines/**/*.pdf
+
+# Built by the ingestion command
+data/processed/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
