@@ -17,7 +17,7 @@ This revision records changes accepted before Phase 1, plus findings from Phase 
 * **Spoken output:** The new speech model is conversational and could paraphrase, so audio is played only if its transcript matches our text. Hausa audio is off until a voice is approved. The model returns PCM, so `/api/v1/tts` returns WAV instead of MP3.
 * **Corpus:** Three of the four WHO manuals are "All rights reserved"; only the 2019 young infant booklet is openly licensed (CC BY-NC-SA 3.0 IGO). Only short attributed excerpts are committed. The CHW manual takes precedence where manuals disagree.
 * **Page numbers:** Some manuals use labels such as "D28", so the cited page is text, not a number.
-* **Safety:** Red flags are checked before any refusal, and every dose, age and duration is checked against the cited text.
+* **Safety:** Red flags are checked before any refusal, and every number and medicine in an answer is checked against the cited text.
 * **Evals:** Scores are also reported from before the verifier and overrides, so the safety layer cannot hide model errors.
 
 **Still open:**
@@ -97,6 +97,8 @@ muryacare/
 │   │   │   ├── safety.py             # Deterministic red-flag detector, prompt-injection filter, PII scrubber
 │   │   │   ├── generator.py          # OpenAI Structured Outputs + strict grounding prompt
 │   │   │   ├── verifier.py           # Programmatic citation & number validator, post-generation safety enforcer
+│   │   │   ├── quantities.py         # Reads numbers and units in English and Hausa for the verifier
+│   │   │   ├── messages.py           # Fixed user-facing text (refusals, referral, disclaimer) in en/ha
 │   │   │   ├── asr/
 │   │   │   │   ├── base.py           # ASRProvider Protocol & TranscriptionResult
 │   │   │   │   ├── openai_asr.py     # gpt-transcribe implementation
@@ -184,7 +186,7 @@ muryacare/
 
 ### Flow B: Red-Flag Emergency Escalation
 1. CHW asks: *"A 9-month-old baby has had fever for 2 days, just had a convulsion, and cannot breastfeed."* (or Hausa equivalent: *"Yaro dan wata tara yana zazzabi kwana biyu, ya yi farfadiya, kuma ba ya iya shan nono."*).
-2. Deterministic safety layer immediately flags `matched_red_flags = ["convulsions", "unable_to_breastfeed"]`.
+2. Deterministic safety layer immediately flags `matched_red_flags = ["convulsions", "unable_to_drink_or_breastfeed"]`.
 3. Retriever pulls WHO IMCI "Assess General Danger Signs" and "Urgent Referral" chunks.
 4. Generator outputs `triage_level: "EMERGENCY"`, `escalation_required: true`, concise immediate pre-referral stabilization steps strictly grounded in the WHO IMCI chart, and exact citations. If no citation survives verification, or the message is refused, the response is still `EMERGENCY` with a fixed urgent-referral message.
 5. Frontend renders a high-contrast red **URGENT CLINICIAN REFERRAL REQUIRED** banner at the top, clearly listing matched danger signs and immediate referral instructions.
@@ -284,12 +286,14 @@ class ClinicalGuidancePayload(BaseModel):
     refusal_reason: str | None = None
 ```
 
+The model fills a smaller draft schema (`GuidanceDraft`): every statement lists the chunk IDs that support it, and each citation gives only `chunk_id` and `quote`. The verifier copies titles, sections and pages from the index, so the model cannot invent them.
+
 **Programmatic Verifier Invariants (`verifier.py`):**
 1. Every `citation.chunk_id` MUST exist in the current query's retrieved chunks. Invalid IDs are dropped and logged as a `citation_hallucination_caught` event.
-2. Every `citation.quote` is checked via normalized substring / fuzzy overlap (threshold >= 0.70) against the actual chunk text; unverified quotes are replaced with the verified opening sentence of the cited chunk or rejected. The quote shown is always the exact source text, because a fuzzy match could accept "100 mg" for "10 mg".
+2. Every `citation.quote` is checked via normalized substring / fuzzy overlap (threshold >= 0.70) against the actual chunk text; quotes below the threshold are rejected and the citation is dropped. The quote shown is always the exact source text, because a fuzzy match could accept "100 mg" for "10 mg".
 3. If `status == ANSWERED` and `len(verified_citations) == 0`, the verifier MUST override `status = REFUSED_INSUFFICIENT_EVIDENCE`, clear `action_steps`, and return a safe fallback message instructing the CHW to check the printed manual or consult a clinician.
 4. If `safety_result.red_flags_detected` is non-empty, the verifier MUST enforce `triage_level = EMERGENCY` and `escalation_required = True`, whatever the `status`. Refusals then carry a fixed urgent-referral message.
-5. Every dose, age and duration in `summary`, `action_steps` and `danger_signs_to_watch` MUST appear in the cited chunk text. Items that fail are rejected and logged.
+5. Every number in `summary`, `action_steps` and `danger_signs_to_watch` MUST appear, with the same unit, in the text of the chunks that statement cites. Ages, and symptom durations in statements that do not give treatment, may also come from the question; doses and treatment durations may not. Every medicine named MUST also appear in the cited text. Statements that fail are removed, logged, and noted to the user.
 
 ### FR-5: Two-Layer Safety, Privacy & Prompt-Injection Guardrails
 * **Deterministic Red-Flag Ruleset (`safety.py`):** Curated English + Hausa medical danger-sign matcher covering WHO IMCI pediatric danger signs (convulsions/`farfadiya`, unconscious/lethargic/`suma`, unable to drink/breastfeed/`ba ya iya sha`, vomiting everything/`amai komai`, chest indrawing, severe dehydration) and maternal/general emergencies (heavy bleeding/`zubar jini mai yawa`, severe headache + blurred vision in pregnancy, difficulty breathing, stiff neck). It runs before every other check and handles only clear negations. The Hausa terms are unreviewed until a Hausa speaker confirms them; for example, `farfadiya` may mean epilepsy, and `jijjiga` is also used for convulsions.
@@ -384,7 +388,7 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
 * **Deliverables:**
   * Initialize `backend/` (`pyproject.toml` with FastAPI, Pydantic v2, `pydantic-settings`, OpenAI SDK, `rank-bm25`, `numpy`, `pypdf`, `sqlalchemy`, `slowapi`, `pytest`, `pytest-asyncio`, `httpx`, `ruff`, `mypy`).
   * Initialize `frontend/` (Next.js App Router, strict TypeScript, Tailwind CSS, Zod, Lucide icons, Vitest).
-  * Create `.env.example` documenting `OPENAI_API_KEY`, the `OPENAI_*_MODEL` names, `ASR_PROVIDER`, `MMS_ASR_ENDPOINT_URL`, `MIN_RETRIEVAL_SCORE`, `MIN_LEXICAL_COVERAGE`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`.
+  * Create `.env.example` documenting `OPENAI_API_KEY`, the `OPENAI_*_MODEL` names, `OPENAI_REASONING_EFFORT`, `ASR_PROVIDER`, `MMS_ASR_ENDPOINT_URL`, `MIN_RETRIEVAL_SCORE`, `MIN_LEXICAL_COVERAGE`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`.
   * Create `backend/app/config.py` and `.github/workflows/ci.yml` (runs backend lint/typecheck/tests + frontend lint/typecheck/tests/build).
   * Add settings tests, because `pytest` fails when there are no tests.
 * **Verification Gate:**
