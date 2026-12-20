@@ -1,0 +1,56 @@
+[project]
+name = "muryacare-backend"
+version = "0.1.0"
+description = "Grounded clinical guidance API for community health workers"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.168",
+    "numpy>=2.4",
+    "openai>=3.74",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "pypdf>=7.4",
+    "rank-bm25>=0.2.2",
+    "slowapi>=0.1.10",
+    "sqlalchemy>=2.1",
+    "uvicorn>=0.58",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29",
+    "mypy>=2.5",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "ruff>=0.17",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ANN", "ASYNC", "S", "RUF"]
+ignore = ["ANN401"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--strict-markers --strict-config"
+filterwarnings = ["error"]
