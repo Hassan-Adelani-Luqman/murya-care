@@ -9,15 +9,19 @@
 
 ## Revision Notes (2026-12-20)
 
-This revision records changes accepted before Phase 1. Where an older copy of this file differs, this one applies.
+This revision records changes accepted before Phase 1, plus findings from Phase 1. Where an older copy of this file differs, this one applies.
+
+* **Purpose:** This is a demo. It is not for real health workers or patients. Use invented scenarios only.
 
 * **Models:** OpenAI [shuts down](https://developers.openai.com/api/docs/deprecations) `tts-1` on 2027-01-06, `gpt-4o-mini` on 2027-01-14, and `whisper-1` and `gpt-4o-mini-transcribe` on 2027-02-26. They are replaced by `gpt-realtime-2.1-mini`, `gpt-6-luna` and `gpt-transcribe`. Model names live in config.
 * **Spoken output:** The new speech model is conversational and could paraphrase, so audio is played only if its transcript matches our text. Hausa audio is off until a voice is approved. The model returns PCM, so `/api/v1/tts` returns WAV instead of MP3.
-* **Corpus:** The WHO manuals are "All rights reserved", not openly licensed. Only short attributed excerpts are committed. The CHW manual takes precedence where manuals disagree.
+* **Corpus:** Three of the four WHO manuals are "All rights reserved"; only the 2019 young infant booklet is openly licensed (CC BY-NC-SA 3.0 IGO). Only short attributed excerpts are committed. The CHW manual takes precedence where manuals disagree.
+* **Page numbers:** Some manuals use labels such as "D28", so the cited page is text, not a number.
 * **Safety:** Red flags are checked before any refusal, and every dose, age and duration is checked against the cited text.
 * **Evals:** Scores are also reported from before the verifier and overrides, so the safety layer cannot hide model errors.
 
 **Still open:**
+* Which AI provider? OpenAI is the default. Gemini supports Hausa speech, but its [terms](https://ai.google.dev/gemini-api/terms) prohibit use "to provide medical advice". Phase 1 code works with either.
 * Will the repository be public? It stays private until WHO permission is settled.
 * Who reviews the clinical excerpts and the Hausa terms? Both are labelled "unreviewed" until someone does.
 * Does `gpt-transcribe` accept Hausa (`ha`), and does `gpt-6-luna` accept `temperature=0`? Both need a live test.
@@ -82,9 +86,13 @@ muryacare/
 │   │   ├── schemas/
 │   │   │   ├── clinical.py           # Structured clinical guidance output schemas
 │   │   │   ├── api.py                # Request/response DTOs
+│   │   │   ├── corpus.py             # Source manifest, guideline chunk & retrieval schemas
 │   │   │   └── evals.py              # Eval dataset & report schemas
 │   │   ├── services/
 │   │   │   ├── ingestion.py          # PDF/MD parser, section-aware chunker, index builder
+│   │   │   ├── sources.py            # Downloads WHO PDFs, checks excerpts against them
+│   │   │   ├── embeddings.py         # Embedding providers (OpenAI-compatible + offline test stand-in)
+│   │   │   ├── text.py               # Shared text normalization & search terms
 │   │   │   ├── retrieval.py          # BM25 + dense vector + RRF hybrid retriever + confidence gating
 │   │   │   ├── safety.py             # Deterministic red-flag detector, prompt-injection filter, PII scrubber
 │   │   │   ├── generator.py          # OpenAI Structured Outputs + strict grounding prompt
@@ -160,7 +168,7 @@ muryacare/
    * If query is in Hausa (or code-switched Hausa/English), translates/normalizes a clinical English search query *alongside* the original query (since WHO source manuals are English) while preserving the user's requested output language.
    * If the query is in any other language, asks the user to switch to English or Hausa.
    * Executes BM25 sparse search + dense cosine search over approved WHO guideline chunks and merges top candidates using Reciprocal Rank Fusion (`k=60`), returning top-`K` (`K=6`) chunks with relevance scores.
-   * **Confidence Gating:** If top dense similarity is below `MIN_RETRIEVAL_SCORE` (configurable, default `0.32`) and BM25 has no strong match, flags `low_retrieval_confidence = True` to trigger a safe `REFUSED_OUT_OF_SCOPE` rather than hallucination.
+   * **Confidence Gating:** If top dense similarity is below `MIN_RETRIEVAL_SCORE` (configurable, default `0.32`) and no chunk is a strong word match, flags `low_retrieval_confidence = True` to trigger a safe `REFUSED_OUT_OF_SCOPE` rather than hallucination. A strong word match means one chunk contains at least `MIN_LEXICAL_COVERAGE` (default `0.3`) of the query's informative words, because raw BM25 scores have no fixed scale. Both limits need tuning with real embeddings.
 6. **Grounded Structured Generation (`generator.py`):**
    * Calls OpenAI Structured Outputs (`gpt-6-luna`, with `temperature=0.0` if the model accepts it) with strict system instructions: answer **only** from the numbered retrieved chunks; output in the user's language (`en` or `ha`); attach `chunk_id` citations to every clinical claim; return `REFUSED_INSUFFICIENT_EVIDENCE` if the chunks contain no usable evidence.
 7. **Programmatic Verification & Safety Override (`verifier.py`):**
@@ -197,18 +205,20 @@ muryacare/
 
 ### FR-1: Approved Clinical Corpus & Ingestion Pipeline
 * **No fabricated guidelines:** All knowledge chunks MUST originate from verified, official WHO clinical documents stored in `data/raw_guidelines/` and registered in `data/manifest.json`.
-* **Copyright:** These manuals are free to read but "All rights reserved". Commit only short attributed excerpts, never the PDFs, which are downloaded locally by script. A public launch may need WHO's permission, including for translation.
+* **Copyright:** These manuals are free to read, but all except the 2019 young infant booklet are "All rights reserved". Commit only short attributed excerpts, never the PDFs, which are downloaded locally by script. A public launch may need WHO's permission, including for translation.
 * **Seed Sources (WHO Public Health Manuals):**
   1. *WHO IMCI Chart Booklet, March 2014* (Integrated Management of Childhood Illness: Assess and Classify the Sick Child — General Danger Signs, Cough/Diarrhoea/Fever/Malnutrition/Ear Problems).
   2. *WHO/UNICEF Caring for the Sick Child in the Community, 2011* (CHW Manual: Malaria, Pneumonia, Diarrhoea/ORS & Zinc, Danger Signs).
   3. *WHO Pregnancy, Childbirth, Postpartum and Newborn Care, 3rd edition, 2015* (Postpartum Hemorrhage, Pre-eclampsia/Eclampsia warning signs). WHO says some recommendations have since been updated, so check each excerpt for a newer version.
   4. *WHO Management of the Sick Young Infant Aged up to 2 Months: Chart Booklet, 2019* (Neonatal Sepsis danger signs). It supersedes the young infant section of IMCI 2014.
-* **Precedence:** Where manuals disagree, the CHW manual applies, because CHWs are the users. For example, it gives zinc for 10 days, while IMCI 2014 gives 14.
+* **Precedence:** Where manuals disagree, the CHW manual applies, because CHWs are the users. For example, it gives zinc for 10 days, while IMCI 2014 gives 14. Conflicting IMCI passages are left out of the corpus and listed in `data/README.md`.
 * **Chunking Strategy:**
   * Section-aware chunking preserving document title, section heading hierarchy, and page number. Citations show the **printed** page; the PDF page is stored as metadata because the two differ.
   * Target chunk size: 300–500 tokens with 60-token overlap, never splitting mid-table row or mid-dosage rule where avoidable.
-  * Deterministic `chunk_id` format: `{doc_slug}_p{page:03d}_c{index:03d}` (e.g., `who_imci_2014_p004_c002`).
-* **CLI Command:** `python -m app.services.ingestion --input data/raw_guidelines --output data/processed` builds `chunks.jsonl`, `embeddings.npy`, `bm25.pkl`, and `corpus.db`.
+  * Deterministic `chunk_id` format: `{doc_slug}_p{pdf_page:03d}_c{index:03d}` (e.g., `who_imci_2014_p008_c001`). It uses the PDF page, which is always a number.
+  * A chunk never spans two pages or sections, so every citation is exact. Most excerpts are therefore shorter than the target.
+* **CLI Command:** `python -m app.services.ingestion --input data/raw_guidelines --output data/processed` builds `chunks.jsonl`, `embeddings.npy`, `bm25.pkl`, and `corpus.db`. Add `--mock` for offline test embeddings. PDFs are indexed only with `--include-pdfs`.
+* **Source Check:** `python -m app.services.sources download` fetches the PDFs and checks their SHA256. `python -m app.services.sources verify` checks every excerpt line against its cited page. Ingestion refuses excerpts that changed since they were verified.
 * **Seed Corpus Support:** Include a minimal verified excerpt set of WHO IMCI/CHW danger signs and core protocols in `data/raw_guidelines/seed_who_chw_protocols.md` (with explicit citations to exact WHO sections/pages) so tests and local onboarding work out-of-the-box, while supporting dropping full official WHO PDFs into `data/raw_guidelines/` and re-running ingestion.
 * **Hand-checked text for v1:** The seed excerpts are the v1 corpus and are checked by hand against the source page. `pypdf` can run table cells together (e.g., "6 months1/2 tablet"), so text extracted from PDFs must be reviewed before clinical use.
 
@@ -257,7 +267,7 @@ class Citation(BaseModel):
     chunk_id: str
     doc_title: str
     section: str
-    page: int | None
+    page: str | None                        # Page as printed, e.g. "58" or "D28"
     quote: str = Field(..., description="Exact source text (<= 240 chars) from the cited chunk")
 
 class ClinicalGuidancePayload(BaseModel):
@@ -374,7 +384,7 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
 * **Deliverables:**
   * Initialize `backend/` (`pyproject.toml` with FastAPI, Pydantic v2, `pydantic-settings`, OpenAI SDK, `rank-bm25`, `numpy`, `pypdf`, `sqlalchemy`, `slowapi`, `pytest`, `pytest-asyncio`, `httpx`, `ruff`, `mypy`).
   * Initialize `frontend/` (Next.js App Router, strict TypeScript, Tailwind CSS, Zod, Lucide icons, Vitest).
-  * Create `.env.example` documenting `OPENAI_API_KEY`, the `OPENAI_*_MODEL` names, `ASR_PROVIDER`, `MMS_ASR_ENDPOINT_URL`, `MIN_RETRIEVAL_SCORE`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`.
+  * Create `.env.example` documenting `OPENAI_API_KEY`, the `OPENAI_*_MODEL` names, `ASR_PROVIDER`, `MMS_ASR_ENDPOINT_URL`, `MIN_RETRIEVAL_SCORE`, `MIN_LEXICAL_COVERAGE`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`.
   * Create `backend/app/config.py` and `.github/workflows/ci.yml` (runs backend lint/typecheck/tests + frontend lint/typecheck/tests/build).
   * Add settings tests, because `pytest` fails when there are no tests.
 * **Verification Gate:**
