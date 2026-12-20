@@ -5,6 +5,7 @@ description = "Grounded clinical guidance API for community health workers"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.168",
+    "httpx>=0.29",
     "numpy>=2.4",
     "openai>=3.74",
     "pydantic>=2.14",
@@ -18,7 +19,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29",
     "mypy>=2.5",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
@@ -47,6 +47,10 @@ ignore = ["ANN401"]
 python_version = "3.11"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = "rank_bm25"
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

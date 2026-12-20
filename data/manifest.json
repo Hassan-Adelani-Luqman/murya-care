@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "seed": {
+    "filename": "seed_who_chw_protocols.md",
+    "sha256": "713347863549ffb5a03a696fb8d936ec7c227a1cb1c1f363919ce16935c7c860",
+    "clinically_reviewed": false
+  },
+  "documents": [
+    {
+      "doc_slug": "who_chw_2011",
+      "title": "Caring for the Sick Child in the Community: Participant's Manual",
+      "publisher": "World Health Organization and UNICEF",
+      "version": "2011",
+      "isbn": "978-92-4-154804-5",
+      "landing_url": "https://www.who.int/publications/i/item/9789241548045",
+      "url": "https://iris.who.int/server/api/core/bitstreams/c39c52ff-f785-45bc-94f1-2717909dfcdb/content",
+      "license": "© World Health Organization 2011. All rights reserved.",
+      "filename": "who_chw_2011.pdf",
+      "sha256": "1d2708940727bb5d1275e66b93f1428efb5636333eceff8525593c684f8097da",
+      "notes": "Takes precedence where manuals disagree, because community health workers are the users."
+    },
+    {
+      "doc_slug": "who_imci_2014",
+      "title": "Integrated Management of Childhood Illness: Chart Booklet",
+      "publisher": "World Health Organization",
+      "version": "March 2014",
+      "isbn": "978-92-4-150682-3",
+      "landing_url": "https://www.who.int/publications/m/item/integrated-management-of-childhood-illness---chart-booklet-(march-2014)",
+      "url": "https://cdn.who.int/media/docs/default-source/mca-documents/9789241506823_chartbook_eng.pdf?sfvrsn=cccea3a6_1",
+      "license": "© World Health Organization 2014. All rights reserved.",
+      "filename": "who_imci_2014.pdf",
+      "sha256": "d10fd1d040bdbdb6db4254b8095e1d1722d0a3d2f80c3651b3003301a8a6959f",
+      "notes": "Written for health facilities. Only passages that agree with the community manual are quoted. The young infant section is superseded by who_young_infant_2019."
+    },
+    {
+      "doc_slug": "who_pcpnc_2015",
+      "title": "Pregnancy, Childbirth, Postpartum and Newborn Care: A Guide for Essential Practice",
+      "publisher": "World Health Organization",
+      "version": "3rd edition, 2015",
+      "isbn": "978-92-4-154935-6",
+      "landing_url": "https://www.who.int/publications/i/item/9789241549356",
+      "url": "https://iris.who.int/server/api/core/bitstreams/e9f751fd-6eab-42cb-9e0c-0eb86a0365bb/content",
+      "license": "© World Health Organization 2015. All rights reserved.",
+      "filename": "who_pcpnc_2015.pdf",
+      "sha256": "2740dcff2c0fbc550a86e25439b9955e7b62f6993b3715f3f352f556a814d5ae",
+      "notes": "WHO says several recommendations have been updated since publication."
+    },
+    {
+      "doc_slug": "who_young_infant_2019",
+      "title": "Integrated Management of Childhood Illness: Management of the Sick Young Infant Aged up to 2 Months",
+      "publisher": "World Health Organization",
+      "version": "2019",
+      "isbn": "978-92-4-151636-5",
+      "landing_url": "https://www.who.int/publications/i/item/9789241516365",
+      "url": "https://iris.who.int/server/api/core/bitstreams/e5a2ace4-c5ae-462d-b28c-1ac1d1a351ca/content",
+      "license": "CC BY-NC-SA 3.0 IGO",
+      "filename": "who_young_infant_2019.pdf",
+      "sha256": "9006d2df0a1833e487f1a8e53e2a0c16a41339e0e73a99397f66dcc81e0d57f5",
+      "notes": "Supersedes the young infant section of who_imci_2014."
+    }
+  ]
+}

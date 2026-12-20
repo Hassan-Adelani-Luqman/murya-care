@@ -2,11 +2,14 @@
 
 import socket
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.config import Settings, get_settings
+from app.config import MANIFEST_PATH, Settings, get_settings
+from app.schemas.corpus import Manifest
+from app.services.ingestion import load_manifest, main
 
 
 @pytest.fixture(autouse=True)
@@ -34,3 +37,16 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", refuse_lookup)
     monkeypatch.setattr(socket.socket, "connect", refuse_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", refuse_connect)
+
+
+@pytest.fixture(scope="session")
+def manifest() -> Manifest:
+    return load_manifest(MANIFEST_PATH)
+
+
+@pytest.fixture(scope="session")
+def index_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An index of the real excerpts, built with offline embeddings."""
+    directory = tmp_path_factory.mktemp("index")
+    assert main(["--mock", "--output", str(directory)]) == 0
+    return directory

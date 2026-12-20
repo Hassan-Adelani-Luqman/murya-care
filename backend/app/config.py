@@ -8,6 +8,9 @@ from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+MANIFEST_PATH = REPO_ROOT / "data" / "manifest.json"
+RAW_GUIDELINES_DIR = REPO_ROOT / "data" / "raw_guidelines"
+PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 
 ASRProviderName = Literal["openai", "mms_kenlm", "mock"]
 
@@ -33,7 +36,9 @@ class Settings(BaseSettings):
     asr_provider: ASRProviderName = "openai"
     mms_asr_endpoint_url: HttpUrl | None = None
 
+    # A query is out of scope only when it falls below both of these.
     min_retrieval_score: float = Field(default=0.32, ge=0.0, le=1.0)
+    min_lexical_coverage: float = Field(default=0.3, ge=0.0, le=1.0)
 
     database_url: str = f"sqlite:///{REPO_ROOT / 'muryacare.db'}"
 
