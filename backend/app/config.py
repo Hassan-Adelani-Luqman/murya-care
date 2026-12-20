@@ -13,6 +13,7 @@ RAW_GUIDELINES_DIR = REPO_ROOT / "data" / "raw_guidelines"
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 
 ASRProviderName = Literal["openai", "mms_kenlm", "mock"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
 
 
 class Settings(BaseSettings):
@@ -32,6 +33,8 @@ class Settings(BaseSettings):
     openai_embedding_model: str = "text-embedding-3-small"
     openai_asr_model: str = "gpt-transcribe"
     openai_tts_model: str = "gpt-realtime-2.1-mini"
+    # "none" keeps answers fast and allows temperature 0. Some models reject it.
+    openai_reasoning_effort: ReasoningEffort = "none"
 
     asr_provider: ASRProviderName = "openai"
     mms_asr_endpoint_url: HttpUrl | None = None

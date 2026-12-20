@@ -1,0 +1,184 @@
+"""Tests for language detection and the model calls, using a fake OpenAI client."""
+
+from types import SimpleNamespace
+from typing import Any, cast
+
+import httpx2 as httpx
+import pytest
+from openai import APIConnectionError, BadRequestError, OpenAI, omit
+from openai.lib._pydantic import to_strict_json_schema
+
+from app.schemas.clinical import (
+    DraftClaim,
+    GuidanceDraft,
+    NormalizedQuery,
+    ResponseStatus,
+    TriageLevel,
+)
+from app.schemas.corpus import Chunk
+from app.services.generator import (
+    GenerationError,
+    GuidanceGenerator,
+    detect_language,
+    response_language,
+)
+
+REQUEST = httpx.Request("POST", "https://api.example.org/v1/chat/completions")
+
+DRAFT = GuidanceDraft(
+    status=ResponseStatus.ANSWERED,
+    triage_level=TriageLevel.ROUTINE,
+    summary=DraftClaim(text="Give zinc.", chunk_ids=["x"]),
+    action_steps=[],
+    danger_signs_to_watch=[],
+    escalation_required=False,
+    escalation_reason=None,
+    citations=[],
+    refusal_reason=None,
+)
+
+
+def reply(parsed: object = DRAFT, refusal: str | None = None, usage: bool = True) -> Any:
+    message = SimpleNamespace(parsed=parsed, refusal=refusal)
+    tokens = SimpleNamespace(prompt_tokens=120, completion_tokens=30) if usage else None
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=tokens)
+
+
+def bad_request(message: str) -> BadRequestError:
+    return BadRequestError(message, response=httpx.Response(400, request=REQUEST), body=None)
+
+
+class FakeCompletions:
+    def __init__(self, *outcomes: object) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[dict[str, Any]] = []
+
+    def parse(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def make(fake: FakeCompletions, **options: Any) -> GuidanceGenerator:
+    client = cast(OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=fake)))
+    return GuidanceGenerator(client, "gpt-test", **options)
+
+
+# --- Language ---
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A 9-month-old baby has had fever for 2 days", "en"),
+        ("Yaro dan wata tara yana zazzabi kwana biyu", "ha"),
+        ("Yaro yana da diarrhea, what dose of zinc?", "ha"),
+        ("ɗana yana tari", "ha"),
+        ("My child has zazzabi", "en"),
+        ("zinc dose", "en"),
+        ("Mon enfant a de la fièvre depuis deux jours", "other"),
+        ("Umwana afite umuriro", "other"),
+        ("Mtoto ana homa", "other"),
+        ("Как дать ORS ребенку?", "other"),
+    ],
+)
+def test_detect_language(text: str, expected: str) -> None:
+    assert detect_language(text) == expected
+
+
+def test_response_language() -> None:
+    assert response_language("ha", None) == "ha"
+    assert response_language("ha", "en") == "en"
+    assert response_language("other", "en") is None
+
+
+# --- Schemas ---
+
+
+@pytest.mark.parametrize("schema", [GuidanceDraft, NormalizedQuery])
+def test_schemas_are_valid_for_structured_outputs(schema: type[Any]) -> None:
+    strict = to_strict_json_schema(schema)
+    assert strict["additionalProperties"] is False
+    assert set(strict["required"]) == set(strict["properties"])
+
+
+# --- Drafting ---
+
+
+def test_draft_sends_passages_and_question(corpus: dict[str, Chunk]) -> None:
+    fake = FakeCompletions(reply())
+    chunk = corpus["who_chw_2011_p072_c001"]
+    result = make(fake).draft("How much zinc?", [chunk], "ha")
+
+    assert (result.value, result.input_tokens, result.output_tokens) == (DRAFT, 120, 30)
+    call = fake.calls[0]
+    assert call["model"] == "gpt-test"
+    assert call["response_format"] is GuidanceDraft
+    assert call["temperature"] == 0.0
+    assert call["reasoning_effort"] == "none"
+    system, user = call["messages"]
+    assert "Hausa" in system["content"]
+    assert f"chunk_id: {chunk.chunk_id}" in user["content"]
+    assert "page 70" in user["content"]
+    assert "<question>\nHow much zinc?\n</question>" in user["content"]
+
+
+def test_draft_without_passages_says_so() -> None:
+    fake = FakeCompletions(reply())
+    make(fake).draft("Anything?", [], "en")
+    assert "(no passages were found)" in fake.calls[0]["messages"][1]["content"]
+
+
+def test_temperature_is_not_sent_when_reasoning_is_on() -> None:
+    fake = FakeCompletions(reply())
+    make(fake, reasoning_effort="low").draft("q", [], "en")
+    assert fake.calls[0]["temperature"] is omit
+    assert fake.calls[0]["reasoning_effort"] == "low"
+
+
+def test_a_rejected_temperature_is_dropped_for_good() -> None:
+    fake = FakeCompletions(bad_request("Unsupported parameter: 'temperature'"), reply(), reply())
+    generator = make(fake)
+    generator.draft("q", [], "en")
+    generator.draft("q", [], "en")
+    assert [call["temperature"] for call in fake.calls] == [0.0, omit, omit]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        bad_request("Invalid model"),
+        APIConnectionError(request=REQUEST),
+        reply(parsed=None),
+        reply(refusal="I can't help with that."),
+    ],
+)
+def test_failures_raise_generation_error(outcome: object) -> None:
+    with pytest.raises(GenerationError):
+        make(FakeCompletions(outcome)).draft("q", [], "en")
+
+
+def test_missing_usage_counts_as_zero() -> None:
+    result = make(FakeCompletions(reply(usage=False))).draft("q", [], "en")
+    assert (result.input_tokens, result.output_tokens) == (0, 0)
+
+
+# --- Query translation ---
+
+
+def test_normalize_query_returns_the_english_query() -> None:
+    fake = FakeCompletions(reply(NormalizedQuery(english_query="  zinc dose for a 9 month old  ")))
+    result = make(fake).normalize_query("nawa zan ba yaro dan wata tara zinc?")
+    assert result.value == "zinc dose for a 9 month old"
+    assert fake.calls[0]["response_format"] is NormalizedQuery
+    assert (
+        "<question>\nnawa zan ba yaro dan wata tara zinc?\n</question>"
+        in (fake.calls[0]["messages"][1]["content"])
+    )
+
+
+def test_an_empty_translation_is_an_error() -> None:
+    with pytest.raises(GenerationError, match="empty"):
+        make(FakeCompletions(reply(NormalizedQuery(english_query=" ")))).normalize_query("q")

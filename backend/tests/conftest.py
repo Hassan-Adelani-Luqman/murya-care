@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from app.config import MANIFEST_PATH, Settings, get_settings
-from app.schemas.corpus import Manifest
+from app.schemas.corpus import Chunk, Manifest
 from app.services.ingestion import load_manifest, main
 
 
@@ -50,3 +50,10 @@ def index_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     directory = tmp_path_factory.mktemp("index")
     assert main(["--mock", "--output", str(directory)]) == 0
     return directory
+
+
+@pytest.fixture(scope="session")
+def corpus(index_dir: Path) -> dict[str, Chunk]:
+    """The indexed chunks, by ID."""
+    lines = (index_dir / "chunks.jsonl").read_text(encoding="utf-8").splitlines()
+    return {chunk.chunk_id: chunk for chunk in map(Chunk.model_validate_json, lines)}
