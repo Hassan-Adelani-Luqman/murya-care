@@ -1,0 +1,450 @@
+"""Tests for citation checks, number and medicine checks, and the safety overrides."""
+
+from fractions import Fraction
+
+import pytest
+
+from app.schemas.clinical import (
+    DraftCitation,
+    DraftClaim,
+    GuidanceDraft,
+    ResponseLanguage,
+    ResponseStatus,
+    TriageLevel,
+)
+from app.schemas.corpus import Chunk
+from app.services.messages import Message, text
+from app.services.quantities import Quantity, extract_quantities
+from app.services.verifier import (
+    EventKind,
+    VerificationResult,
+    build_language_refusal,
+    build_refusal,
+    ground_quote,
+    verify,
+)
+
+ZINC = "who_chw_2011_p072_c001"
+DANGER = "who_chw_2011_p041_c001"
+AMOXICILLIN = "who_chw_2011_p089_c001"
+ZINC_QUOTE = "Give zinc supplement. Give 1 dose daily for 10 days:"
+QUESTION = "How much zinc do I give a 4 month old with diarrhoea for 2 days?"
+
+
+def claim(statement: str, *chunk_ids: str) -> DraftClaim:
+    return DraftClaim(text=statement, chunk_ids=list(chunk_ids or [ZINC]))
+
+
+def zinc_draft(**changes: object) -> GuidanceDraft:
+    """A correct answer to QUESTION. Tests change one thing at a time."""
+    values: dict[str, object] = {
+        "status": ResponseStatus.ANSWERED,
+        "triage_level": TriageLevel.ROUTINE,
+        "summary": claim("Give zinc once a day for 10 days."),
+        "action_steps": [
+            claim("For your 4 month old, give ½ tablet daily for 10 days."),
+            claim("Give the caregiver 5 tablets."),
+        ],
+        "danger_signs_to_watch": [claim("Diarrhoea for 14 days or more.", DANGER)],
+        "escalation_required": False,
+        "escalation_reason": None,
+        "citations": [
+            DraftCitation(chunk_id=ZINC, quote=ZINC_QUOTE),
+            DraftCitation(
+                chunk_id=DANGER, quote="Refer a child with diarrhoea for 14 days or more."
+            ),
+        ],
+        "refusal_reason": None,
+    }
+    return GuidanceDraft.model_validate(values | changes)
+
+
+@pytest.fixture
+def retrieved(corpus: dict[str, Chunk]) -> list[Chunk]:
+    return [corpus[ZINC], corpus[DANGER], corpus[AMOXICILLIN]]
+
+
+def run(
+    draft: GuidanceDraft,
+    retrieved: list[Chunk],
+    *,
+    red_flags: tuple[str, ...] = (),
+    question: str = QUESTION,
+    language: ResponseLanguage = "en",
+) -> VerificationResult:
+    return verify(draft, retrieved, language=language, red_flags=red_flags, question=question)
+
+
+def kinds(result: VerificationResult) -> list[EventKind]:
+    return [event.kind for event in result.events]
+
+
+# --- Correct answers pass unchanged ---
+
+
+def test_a_grounded_answer_passes(retrieved: list[Chunk]) -> None:
+    result = run(zinc_draft(), retrieved)
+    guidance = result.guidance
+    assert result.events == []
+    assert guidance.status is ResponseStatus.ANSWERED
+    assert guidance.triage_level is TriageLevel.ROUTINE
+    assert guidance.summary == "Give zinc once a day for 10 days."
+    assert len(guidance.action_steps) == 2
+    assert guidance.danger_signs_to_watch == ["Diarrhoea for 14 days or more."]
+    assert not guidance.escalation_required and guidance.escalation_reason is None
+    assert guidance.clinical_disclaimer == text(Message.DISCLAIMER, "en")
+    assert (result.draft_citation_count, result.verified_citation_count) == (2, 2)
+
+
+def test_citation_details_come_from_the_index(
+    retrieved: list[Chunk], corpus: dict[str, Chunk]
+) -> None:
+    citation = run(zinc_draft(), retrieved).guidance.citations[0]
+    assert citation.chunk_id == ZINC
+    assert citation.doc_title == corpus[ZINC].doc_title
+    assert citation.section == corpus[ZINC].section
+    assert citation.page == "70"
+    assert citation.quote == ZINC_QUOTE
+
+
+# --- Invariant 1: citations must name a retrieved passage ---
+
+
+def test_made_up_chunk_ids_are_dropped(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(
+        citations=[
+            DraftCitation(chunk_id=ZINC, quote=ZINC_QUOTE),
+            DraftCitation(chunk_id="who_chw_2011_p999_c001", quote="Give 3 tablets."),
+        ],
+        action_steps=[claim("Give 3 tablets.", "who_chw_2011_p999_c001")],
+        danger_signs_to_watch=[],
+    )
+    result = run(draft, retrieved)
+    assert EventKind.CITATION_HALLUCINATION_CAUGHT in kinds(result)
+    assert [c.chunk_id for c in result.guidance.citations] == [ZINC]
+    assert result.guidance.action_steps == []
+    assert result.guidance.status is ResponseStatus.ANSWERED
+
+
+def test_a_real_passage_that_was_not_retrieved_is_also_dropped(
+    retrieved: list[Chunk], corpus: dict[str, Chunk]
+) -> None:
+    other = "who_chw_2011_p085_c001"
+    assert other in corpus
+    draft = zinc_draft(
+        citations=[DraftCitation(chunk_id=other, quote="Give twice daily for 3 days")]
+    )
+    result = run(draft, retrieved)
+    assert EventKind.CITATION_HALLUCINATION_CAUGHT in kinds(result)
+    assert result.guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+
+
+# --- Invariant 2: quotes must match the passage ---
+
+
+def test_a_close_quote_is_replaced_with_the_exact_source_text(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(
+        citations=[DraftCitation(chunk_id=ZINC, quote="give 1 dose every day for 10 days")]
+    )
+    result = run(draft, retrieved)
+    assert EventKind.QUOTE_REPLACED in kinds(result)
+    assert result.guidance.citations[0].quote == "Give 1 dose daily for 10 days:"
+
+
+def test_a_quote_with_a_wrong_number_shows_the_source_number(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(
+        citations=[DraftCitation(chunk_id=ZINC, quote="Give 1 dose daily for 100 days")]
+    )
+    quote = run(draft, retrieved).guidance.citations[0].quote
+    assert "10 days" in quote and "100" not in quote
+
+
+def test_an_invented_quote_is_rejected(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(
+        citations=[DraftCitation(chunk_id=ZINC, quote="Zinc cures malaria in one day.")]
+    )
+    result = run(draft, retrieved)
+    assert EventKind.QUOTE_REJECTED in kinds(result)
+    assert result.guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+
+
+def test_ground_quote_handles_spacing_case_and_long_quotes(corpus: dict[str, Chunk]) -> None:
+    source = corpus[ZINC].text
+    assert (
+        ground_quote("GIVE  ZINC supplement.\nGive 1 dose", source)
+        == "Give zinc supplement. Give 1 dose"
+    )
+    long_quote = ground_quote(source, source)
+    assert long_quote is not None and len(long_quote) <= 240 and long_quote in source
+    assert ground_quote("   ", source) is None
+    assert ground_quote("!!!", source) is None
+
+
+def test_duplicate_citations_are_merged(retrieved: list[Chunk]) -> None:
+    citation = DraftCitation(chunk_id=ZINC, quote=ZINC_QUOTE)
+    draft = zinc_draft(citations=[citation, citation], danger_signs_to_watch=[])
+    assert len(run(draft, retrieved).guidance.citations) == 1
+
+
+# --- Invariant 3: no verified citation means no answer ---
+
+
+def test_an_answer_without_citations_is_refused(retrieved: list[Chunk]) -> None:
+    result = run(zinc_draft(citations=[]), retrieved)
+    guidance = result.guidance
+    assert EventKind.DOWNGRADED_NO_EVIDENCE in kinds(result)
+    assert guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+    assert guidance.action_steps == guidance.danger_signs_to_watch == []
+    assert guidance.citations == []
+    assert guidance.summary == guidance.refusal_reason == text(Message.INSUFFICIENT_EVIDENCE, "en")
+
+
+def test_statements_must_cite_a_verified_passage(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(action_steps=[claim("Give ½ tablet.", AMOXICILLIN)])
+    result = run(draft, retrieved)
+    assert EventKind.CLAIM_WITHOUT_VERIFIED_CITATION in kinds(result)
+    assert result.guidance.action_steps == []
+
+
+def test_an_answer_with_no_surviving_statement_is_refused(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(summary=claim("Give 30 tablets."), action_steps=[claim("Give 7 doses.")])
+    assert run(draft, retrieved).guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+
+
+# --- Numbers and medicines must come from the cited text ---
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "Give ½ tablet daily for 14 days.",
+        "Give 2 tablets daily.",
+        "Give 20 mg once a day.",
+        "Ba shi rabin kwaya a rana har kwana goma sha huɗu.",
+    ],
+)
+def test_unsupported_numbers_are_rejected(retrieved: list[Chunk], statement: str) -> None:
+    result = run(zinc_draft(action_steps=[claim(statement)]), retrieved)
+    assert EventKind.UNSUPPORTED_NUMBER in kinds(result)
+    assert result.guidance.action_steps == []
+    assert result.guidance.summary.endswith(text(Message.STEPS_REMOVED, "en"))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "Give 1 tablet daily for two weeks.",  # 14 days is in the danger-sign passage, not here
+        "Give ½ tablet twice daily.",
+    ],
+)
+def test_numbers_must_be_in_the_passage_the_statement_cites(
+    retrieved: list[Chunk], statement: str
+) -> None:
+    assert EventKind.UNSUPPORTED_NUMBER in kinds(
+        run(zinc_draft(action_steps=[claim(statement)]), retrieved)
+    )
+
+
+def test_hausa_numbers_in_words_are_checked(retrieved: list[Chunk]) -> None:
+    ok = claim("Ba shi rabin kwaya sau ɗaya a rana har kwana goma.")
+    result = run(zinc_draft(action_steps=[ok]), retrieved, language="ha")
+    assert result.events == []
+    assert result.guidance.action_steps == [ok.text]
+
+
+def test_ages_and_symptom_durations_may_come_from_the_question(retrieved: list[Chunk]) -> None:
+    summary = claim("Your 4 month old has had diarrhoea for 2 days and needs zinc for 10 days.")
+    assert run(zinc_draft(summary=summary), retrieved).events == []
+
+
+def test_treatment_durations_may_not_come_from_the_question(retrieved: list[Chunk]) -> None:
+    question = "Should I give zinc for 30 days?"
+    result = run(zinc_draft(summary=claim("Give zinc for 30 days.")), retrieved, question=question)
+    assert EventKind.UNSUPPORTED_NUMBER in kinds(result)
+    assert result.guidance.summary.startswith(text(Message.SEE_STEPS, "en"))
+
+
+@pytest.mark.parametrize("medicine", ["paracetamol", "Coartem", "amoxicillin", "steroids"])
+def test_medicines_missing_from_the_cited_passage_are_rejected(
+    retrieved: list[Chunk], medicine: str
+) -> None:
+    result = run(zinc_draft(action_steps=[claim(f"Also give {medicine}.")]), retrieved)
+    assert EventKind.UNSUPPORTED_MEDICINE in kinds(result)
+    assert result.guidance.action_steps == []
+
+
+def test_a_medicine_in_the_cited_passage_is_allowed(retrieved: list[Chunk]) -> None:
+    step = claim("Give amoxicillin twice daily for 5 days.", AMOXICILLIN)
+    draft = zinc_draft(
+        action_steps=[step],
+        citations=[DraftCitation(chunk_id=AMOXICILLIN, quote="Give twice daily for 5 days")],
+        summary=claim("Treat fast breathing with amoxicillin.", AMOXICILLIN),
+        danger_signs_to_watch=[],
+    )
+    result = run(draft, retrieved, question="Amoxicillin for a 1 year old with fast breathing?")
+    assert result.events == []
+    assert result.guidance.action_steps == [step.text]
+
+
+# --- Invariant 4: danger signs force an emergency ---
+
+
+def test_danger_signs_override_a_routine_answer(retrieved: list[Chunk]) -> None:
+    result = run(zinc_draft(), retrieved, red_flags=("convulsions",))
+    guidance = result.guidance
+    assert EventKind.EMERGENCY_OVERRIDE in kinds(result)
+    assert guidance.triage_level is TriageLevel.EMERGENCY
+    assert guidance.escalation_required
+    assert guidance.escalation_reason is not None
+    assert guidance.escalation_reason.startswith(text(Message.URGENT_REFERRAL, "en"))
+    assert "convulsions" in guidance.escalation_reason
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE,
+        ResponseStatus.REFUSED_OUT_OF_SCOPE,
+        ResponseStatus.REFUSED_SAFETY_POLICY,
+    ],
+)
+def test_danger_signs_override_refusals_too(retrieved: list[Chunk], status: ResponseStatus) -> None:
+    draft = zinc_draft(status=status, triage_level=TriageLevel.OUT_OF_SCOPE)
+    guidance = run(draft, retrieved, red_flags=("heavy_bleeding",)).guidance
+    assert guidance.status is status
+    assert guidance.triage_level is TriageLevel.EMERGENCY
+    assert guidance.escalation_required
+
+
+def test_danger_signs_survive_a_downgrade(retrieved: list[Chunk]) -> None:
+    guidance = run(zinc_draft(citations=[]), retrieved, red_flags=("chest_indrawing",)).guidance
+    assert guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+    assert guidance.triage_level is TriageLevel.EMERGENCY and guidance.escalation_required
+
+
+def test_agreeing_with_the_override_is_not_an_event(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(triage_level=TriageLevel.EMERGENCY, escalation_required=True)
+    assert EventKind.EMERGENCY_OVERRIDE not in kinds(
+        run(draft, retrieved, red_flags=("stiff_neck",))
+    )
+
+
+def test_a_model_emergency_without_red_flags_still_escalates(retrieved: list[Chunk]) -> None:
+    guidance = run(zinc_draft(triage_level=TriageLevel.EMERGENCY), retrieved).guidance
+    assert guidance.escalation_required
+    assert guidance.escalation_reason == text(Message.URGENT_REFERRAL, "en")
+
+
+def test_hausa_emergency_text(retrieved: list[Chunk]) -> None:
+    guidance = run(zinc_draft(), retrieved, red_flags=("convulsions",), language="ha").guidance
+    assert guidance.escalation_reason is not None
+    assert guidance.escalation_reason.startswith("ALAMAR HAƊARI")
+    assert guidance.clinical_disclaimer == text(Message.DISCLAIMER, "ha")
+
+
+# --- Other consistency rules ---
+
+
+def test_a_model_refusal_uses_fixed_text(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(status=ResponseStatus.REFUSED_OUT_OF_SCOPE, refusal_reason="Take 2 aspirin.")
+    guidance = run(draft, retrieved).guidance
+    assert guidance.triage_level is TriageLevel.OUT_OF_SCOPE
+    assert guidance.summary == guidance.refusal_reason == text(Message.OUT_OF_SCOPE, "en")
+    assert guidance.action_steps == []
+    assert guidance.citations == []
+
+
+def test_an_answer_cannot_be_marked_out_of_scope(retrieved: list[Chunk]) -> None:
+    result = run(zinc_draft(triage_level=TriageLevel.OUT_OF_SCOPE), retrieved)
+    assert EventKind.INCONSISTENT_TRIAGE in kinds(result)
+    assert result.guidance.triage_level is TriageLevel.URGENT_FOLLOWUP
+
+
+@pytest.mark.parametrize(
+    ("reason", "kept"),
+    [("Diarrhoea for 14 days or more needs referral.", True), ("Refer within 3 hours.", False)],
+)
+def test_a_follow_up_reason_is_kept_only_if_supported(
+    retrieved: list[Chunk], reason: str, kept: bool
+) -> None:
+    draft = zinc_draft(
+        triage_level=TriageLevel.URGENT_FOLLOWUP, escalation_required=True, escalation_reason=reason
+    )
+    guidance = run(draft, retrieved).guidance
+    assert guidance.escalation_reason == (reason if kept else text(Message.URGENT_REFERRAL, "en"))
+
+
+# --- Refusals made before the model is called ---
+
+
+def test_refusals_without_danger_signs() -> None:
+    guidance = build_refusal(ResponseStatus.REFUSED_SAFETY_POLICY, "ha", [])
+    assert guidance.triage_level is TriageLevel.OUT_OF_SCOPE
+    assert not guidance.escalation_required
+    assert guidance.summary == text(Message.SAFETY_POLICY, "ha")
+
+
+def test_refusals_with_danger_signs_are_emergencies() -> None:
+    guidance = build_refusal(ResponseStatus.REFUSED_SAFETY_POLICY, "en", ["convulsions"])
+    assert guidance.triage_level is TriageLevel.EMERGENCY and guidance.escalation_required
+
+
+def test_the_language_refusal_asks_in_both_languages() -> None:
+    guidance = build_language_refusal(["stiff_neck"])
+    assert "English or Hausa" in guidance.summary and "Turanci ko Hausa" in guidance.summary
+    assert guidance.triage_level is TriageLevel.EMERGENCY
+
+
+def test_a_refusal_needs_a_refused_status() -> None:
+    with pytest.raises(ValueError, match="REFUSED"):
+        build_refusal(ResponseStatus.ANSWERED, "en", [])
+
+
+# --- Reading quantities ---
+
+
+def quantities(value: str) -> set[tuple[Fraction, str | None]]:
+    return {(q.value, q.unit) for q in extract_quantities(value)}
+
+
+DAY = 24 * 60
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("½ tablet (total 5 tablets)", {(Fraction(1, 2), "tablet"), (Fraction(5), "tablet")}),
+        ("1 dose daily for 10 days", {(Fraction(1), "times"), (Fraction(10 * DAY), "minute")}),
+        ("for two weeks", {(Fraction(14 * DAY), "minute")}),
+        ("50 to 100 ml", {(Fraction(50), "ml"), (Fraction(100), "ml")}),
+        (
+            "2 or 3 pads soaked in 20-30 minutes",
+            {
+                (Fraction(2), "pad"),
+                (Fraction(3), "pad"),
+                (Fraction(20), "minute"),
+                (Fraction(30), "minute"),
+            },
+        ),
+        ("1 litre", {(Fraction(1000), "ml")}),
+        ("Give 1½ tablets", {(Fraction(3, 2), "tablet")}),
+        ("38°C", {(Fraction(38), "celsius")}),
+        ("50 breaths per minute", {(Fraction(50), "breath")}),
+        ("one of these signs", set()),
+        ("the 2nd dose", set()),
+        ("kwana goma sha huɗu", {(Fraction(14 * DAY), "minute")}),
+        ("wata 2 zuwa 6", {(Fraction(2), "month"), (Fraction(6), "month")}),
+        ("ashirin da biyar ml", {(Fraction(25), "ml")}),
+        ("sau biyu a rana", {(Fraction(2), "times")}),
+        ("age 2 years", {(Fraction(24), "month")}),
+        ("refer if 7", {(Fraction(7), None)}),
+    ],
+)
+def test_quantities_are_read_with_units(
+    value: str, expected: set[tuple[Fraction, str | None]]
+) -> None:
+    assert quantities(value) == expected
+
+
+def test_a_bare_number_keeps_its_written_value() -> None:
+    assert extract_quantities("refer if 7") == {Quantity(Fraction(7), None, Fraction(7))}
