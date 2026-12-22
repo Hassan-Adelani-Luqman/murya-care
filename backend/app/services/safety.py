@@ -272,7 +272,9 @@ def detect_prompt_injection(text: str) -> SafetyFlag:
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _LABELLED_ID = re.compile(
     r"(?i)\b(?:ID|NIN|BVN|passport|national id|hospital|patient|file|card|MRN|folder|record|"
-    r"lambar shaida)(?: (?:number|no|num))?\.?\s*(?:is|:|#)?\s*([A-Z0-9][A-Z0-9-]{4,})\b"
+    r"lambar shaida)(?: (?:number|no|num))?\.?\s*(?:is|:|#)?\s*"
+    # An ID has a digit, so "the patient urgently" or "patient vomits" is left alone.
+    r"((?=[A-Z-]*\d)[A-Z0-9][A-Z0-9-]{4,})\b"
 )
 _PHONE = re.compile(
     r"(?<![\w.])(?:\+\d{1,3}[\s.-]?)?\(?0?\d{2,4}\)?(?:[\s.-]?\d{2,4}){2,4}(?!\w|\.\d)"

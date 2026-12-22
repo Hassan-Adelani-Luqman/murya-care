@@ -188,6 +188,26 @@ def test_phone_formats(phone: str) -> None:
     assert scrub_pii(f"Call {phone}.") == ("Call [REDACTED_PHONE].", ["REDACTED_PHONE"])
 
 
+@pytest.mark.parametrize(
+    "clinical",
+    [
+        "Refer the patient urgently to the hospital.",
+        "The patient vomits everything.",
+        "Check the patient record before giving zinc.",
+        "Show the hospital referral card today.",
+    ],
+)
+def test_words_after_id_labels_are_not_mistaken_for_ids(clinical: str) -> None:
+    # Found in the live audit log: "refer the patient urgently" lost the word "urgently".
+    assert scrub_pii(clinical) == (clinical, [])
+
+
+def test_labelled_ids_with_digits_are_still_scrubbed() -> None:
+    assert scrub_pii("Patient number AB12345, file no. 2023-0045.")[0] == (
+        "Patient number [REDACTED_ID], file no. [REDACTED_ID]."
+    )
+
+
 def test_long_numbers_at_the_end_of_a_sentence_are_scrubbed() -> None:
     assert scrub_pii("Her number is 123456789.")[0] == "Her number is [REDACTED_ID]."
     assert scrub_pii("Give 2.5 ml. Weight 12.5 kg.")[1] == []
