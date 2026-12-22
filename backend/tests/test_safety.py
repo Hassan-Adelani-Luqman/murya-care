@@ -184,6 +184,13 @@ def test_contact_details_and_ids_are_replaced() -> None:
 )
 def test_phone_formats(phone: str) -> None:
     assert scrub_pii(f"call {phone} now") == ("call [REDACTED_PHONE] now", ["REDACTED_PHONE"])
+    # At the end of a sentence too: a full stop after a number used to hide it.
+    assert scrub_pii(f"Call {phone}.") == ("Call [REDACTED_PHONE].", ["REDACTED_PHONE"])
+
+
+def test_long_numbers_at_the_end_of_a_sentence_are_scrubbed() -> None:
+    assert scrub_pii("Her number is 123456789.")[0] == "Her number is [REDACTED_ID]."
+    assert scrub_pii("Give 2.5 ml. Weight 12.5 kg.")[1] == []
 
 
 @pytest.mark.parametrize(

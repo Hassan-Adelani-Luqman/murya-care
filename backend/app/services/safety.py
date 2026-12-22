@@ -275,9 +275,10 @@ _LABELLED_ID = re.compile(
     r"lambar shaida)(?: (?:number|no|num))?\.?\s*(?:is|:|#)?\s*([A-Z0-9][A-Z0-9-]{4,})\b"
 )
 _PHONE = re.compile(
-    r"(?<![\w.])(?:\+\d{1,3}[\s.-]?)?\(?0?\d{2,4}\)?(?:[\s.-]?\d{2,4}){2,4}(?![\w.])"
+    r"(?<![\w.])(?:\+\d{1,3}[\s.-]?)?\(?0?\d{2,4}\)?(?:[\s.-]?\d{2,4}){2,4}(?!\w|\.\d)"
 )
-_LONG_NUMBER = re.compile(r"(?<![\w.])\d{9,}(?![\w.])")
+# A full stop may end the sentence after a number, but a full stop and a digit is a decimal.
+_LONG_NUMBER = re.compile(r"(?<![\w.])\d{9,}(?!\w|\.\d)")
 _CODE_ID = re.compile(r"\b[A-Z]{1,4}-?\d{6,}\b")
 
 _NAME_INTRO = re.compile(
