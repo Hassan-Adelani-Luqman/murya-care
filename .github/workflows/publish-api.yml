@@ -1,0 +1,76 @@
+name: Publish API image
+
+# After CI passes on main, build the API image and push it to GitHub Container Registry.
+# If the Azure variables and secrets below are set, also roll the Container App onto it.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-api
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # GHCR image names must be lower case.
+      IMAGE: ghcr.io/${{ github.repository_owner }}/murya-care-api
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Build
+        run: |
+          IMAGE="${IMAGE,,}"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          DOCKER_BUILDKIT=1 docker build -f backend/Dockerfile \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            -t "$IMAGE:$SHA" -t "$IMAGE:latest" .
+
+      - name: Smoke-test the image
+        run: |
+          docker run -d --name api -p 8000:8000 -e ALLOWED_ORIGINS=http://localhost:3000 "$IMAGE:$SHA"
+          for _ in $(seq 1 60); do
+            curl -sf http://localhost:8000/api/v1/health > health.json && break
+            sleep 2
+          done
+          cat health.json
+          # No key in CI, so generation is unavailable, but the index must have loaded.
+          python3 -c "import json; h = json.load(open('health.json')); assert h['corpus_chunks'] > 0, h"
+          docker rm -f api
+
+      - name: Push
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:$SHA"
+          docker push "$IMAGE:latest"
+
+      # Optional: needs repository variables AZURE_RESOURCE_GROUP and AZURE_CONTAINER_APP, and
+      # secrets AZURE_CLIENT_ID, AZURE_CLIENT_SECRET and AZURE_TENANT_ID for a service principal
+      # allowed to update the app. Skipped until they exist.
+      - name: Roll out to Azure Container Apps
+        if: vars.AZURE_CONTAINER_APP != ''
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          az login --service-principal --username "$AZURE_CLIENT_ID" --password="$AZURE_CLIENT_SECRET" \
+            --tenant "$AZURE_TENANT_ID" --output none
+          az extension add --name containerapp --upgrade --only-show-errors
+          az containerapp update --name "${{ vars.AZURE_CONTAINER_APP }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --image "$IMAGE:$SHA" --only-show-errors --output none
