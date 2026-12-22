@@ -1,6 +1,7 @@
 """Language detection, Hausa query translation and grounded answer drafting.
 
-The OpenAI client is passed in, so tests run offline with a fake one. Drafts are not shown to
+The OpenAI SDK client is passed in, pointed at any OpenAI-compatible service (Groq by default),
+so tests run offline with a fake one. Drafts are not shown to
 users until ``verifier.verify`` has checked them.
 """
 
@@ -11,7 +12,7 @@ from typing import Generic, Literal, TypeVar
 
 from openai import BadRequestError, OpenAI, OpenAIError, omit
 from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.config import ReasoningEffort
 from app.schemas.clinical import GuidanceDraft, NormalizedQuery, ResponseLanguage
@@ -128,15 +129,16 @@ class GuidanceGenerator:
         client: OpenAI,
         model: str,
         *,
-        reasoning_effort: ReasoningEffort = "none",
-        max_output_tokens: int = 1500,
+        reasoning_effort: ReasoningEffort | None = None,
+        max_output_tokens: int = 3000,
     ) -> None:
         self._client = client
         self._model = model
         self._reasoning_effort = reasoning_effort
+        # Reasoning tokens count towards this limit, so it is well above the answer length.
         self._max_output_tokens = max_output_tokens
-        # Reasoning models reject sampling settings unless reasoning is off.
-        self._send_temperature = reasoning_effort == "none"
+        # Some reasoning models reject temperature. The first such error turns it off for good.
+        self._send_temperature = True
 
     def normalize_query(self, question: str) -> Completion[str]:
         """Translate a Hausa or code-switched question into an English search query."""
@@ -179,7 +181,7 @@ class GuidanceGenerator:
                     model=self._model,
                     messages=messages,
                     response_format=schema,
-                    reasoning_effort=self._reasoning_effort,
+                    reasoning_effort=self._reasoning_effort or omit,
                     max_completion_tokens=self._max_output_tokens,
                     temperature=0.0 if self._send_temperature else omit,
                 )
@@ -190,6 +192,10 @@ class GuidanceGenerator:
                 raise GenerationError(f"The model rejected the request: {error}") from error
             except OpenAIError as error:
                 raise GenerationError(f"The model call failed: {error}") from error
+            except ValidationError as error:
+                raise GenerationError(
+                    f"The model's answer did not match the schema: {error}"
+                ) from error
             message = response.choices[0].message if response.choices else None
             if message is None or message.refusal or message.parsed is None:
                 reason = message.refusal if message and message.refusal else "no parsed output"

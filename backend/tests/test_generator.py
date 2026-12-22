@@ -1,5 +1,6 @@
 """Tests for language detection and the model calls, using a fake OpenAI client."""
 
+import json
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -7,6 +8,7 @@ import httpx2 as httpx
 import pytest
 from openai import APIConnectionError, BadRequestError, OpenAI, omit
 from openai.lib._pydantic import to_strict_json_schema
+from pydantic import ValidationError
 
 from app.schemas.clinical import (
     DraftClaim,
@@ -46,6 +48,14 @@ def reply(parsed: object = DRAFT, refusal: str | None = None, usage: bool = True
 
 def bad_request(message: str) -> BadRequestError:
     return BadRequestError(message, response=httpx.Response(400, request=REQUEST), body=None)
+
+
+def schema_mismatch() -> ValidationError:
+    try:
+        NormalizedQuery.model_validate_json('{"query": "zinc"}')
+    except ValidationError as error:
+        return error
+    raise AssertionError("expected a validation error")
 
 
 class FakeCompletions:
@@ -102,6 +112,10 @@ def test_schemas_are_valid_for_structured_outputs(schema: type[Any]) -> None:
     strict = to_strict_json_schema(schema)
     assert strict["additionalProperties"] is False
     assert set(strict["required"]) == set(strict["properties"])
+    # Groq's strict mode does not list these keywords, so the model schemas must not need them.
+    text = json.dumps(strict)
+    for keyword in ("maxLength", "minLength", "pattern", "format", "default"):
+        assert f'"{keyword}"' not in text
 
 
 # --- Drafting ---
@@ -117,7 +131,8 @@ def test_draft_sends_passages_and_question(corpus: dict[str, Chunk]) -> None:
     assert call["model"] == "gpt-test"
     assert call["response_format"] is GuidanceDraft
     assert call["temperature"] == 0.0
-    assert call["reasoning_effort"] == "none"
+    assert call["reasoning_effort"] is omit
+    assert call["max_completion_tokens"] == 3000
     system, user = call["messages"]
     assert "Hausa" in system["content"]
     assert f"chunk_id: {chunk.chunk_id}" in user["content"]
@@ -131,11 +146,11 @@ def test_draft_without_passages_says_so() -> None:
     assert "(no passages were found)" in fake.calls[0]["messages"][1]["content"]
 
 
-def test_temperature_is_not_sent_when_reasoning_is_on() -> None:
+def test_reasoning_effort_is_sent_with_temperature_when_set() -> None:
     fake = FakeCompletions(reply())
     make(fake, reasoning_effort="low").draft("q", [], "en")
-    assert fake.calls[0]["temperature"] is omit
     assert fake.calls[0]["reasoning_effort"] == "low"
+    assert fake.calls[0]["temperature"] == 0.0
 
 
 def test_a_rejected_temperature_is_dropped_for_good() -> None:
@@ -153,6 +168,7 @@ def test_a_rejected_temperature_is_dropped_for_good() -> None:
         APIConnectionError(request=REQUEST),
         reply(parsed=None),
         reply(refusal="I can't help with that."),
+        schema_mismatch(),
     ],
 )
 def test_failures_raise_generation_error(outcome: object) -> None:

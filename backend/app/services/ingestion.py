@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from openai import OpenAI, OpenAIError
 from pydantic import ValidationError
 from pypdf import PdfReader
 from rank_bm25 import BM25Okapi
@@ -27,7 +26,7 @@ from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, cre
 
 from app.config import MANIFEST_PATH, PROCESSED_DIR, RAW_GUIDELINES_DIR, get_settings
 from app.schemas.corpus import Chunk, Extraction, Manifest
-from app.services.embeddings import Embedder, HashEmbedder, OpenAIEmbedder
+from app.services.embeddings import Embedder, HashEmbedder, load_local_embedder
 from app.services.text import approximate_tokens, search_terms
 
 MAX_CHUNK_TOKENS = 500
@@ -338,10 +337,12 @@ def make_embedder(mock: bool) -> Embedder:
     if mock:
         return HashEmbedder()
     settings = get_settings()
-    if settings.openai_api_key is None:
-        raise IngestionError("Set OPENAI_API_KEY in .env, or pass --mock to build a test index")
-    client = OpenAI(api_key=settings.openai_api_key.get_secret_value())
-    return OpenAIEmbedder(client, settings.openai_embedding_model)
+    try:
+        return load_local_embedder(settings.embedding_model, settings.model_cache_dir)
+    except Exception as error:  # download, file and ONNX Runtime errors have no common base
+        raise IngestionError(
+            f"Could not load the embedding model {settings.embedding_model!r}: {error}"
+        ) from error
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -359,7 +360,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         embedder = make_embedder(args.mock)
         chunks = build_chunks(load_passages(args.input, manifest, args.include_pdfs), manifest)
         write_index(args.output, chunks, manifest, embedder)
-    except (IngestionError, OpenAIError, OSError) as error:
+    except (IngestionError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     summary = {

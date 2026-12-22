@@ -1,24 +1,26 @@
 """Tests for hybrid search, the confidence gate and the embedding providers."""
 
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pytest
-from openai import OpenAI
 
 from app.config import Settings
-from app.services.embeddings import HashEmbedder, OpenAIEmbedder
+from app.services.embeddings import HashEmbedder, LocalEmbedder
 from app.services.retrieval import CorpusIndex, CorpusIndexError, HybridRetriever
+
+# The offline hash embedder scores on its own scale. Settings.min_retrieval_score is calibrated
+# for the real model, so these tests use the value calibrated for the hash embedder.
+HASH_EMBEDDER_MIN_DENSE_SCORE = 0.32
 
 
 def make_retriever(index: CorpusIndex, **limits: float) -> HybridRetriever:
-    settings = Settings()
     options = {
-        "min_dense_score": settings.min_retrieval_score,
-        "min_lexical_coverage": settings.min_lexical_coverage,
+        "min_dense_score": HASH_EMBEDDER_MIN_DENSE_SCORE,
+        "min_lexical_coverage": Settings().min_lexical_coverage,
         **limits,
     }
     return HybridRetriever(index, HashEmbedder(), **options)
@@ -140,39 +142,35 @@ def test_index_and_queries_must_use_the_same_model(index: CorpusIndex) -> None:
 # --- Embedding providers ---
 
 
-class FakeEmbeddings:
-    """Returns results out of order, as the API is allowed to."""
+class FakeTextEmbedding:
+    """Stands in for ``fastembed.TextEmbedding``, which yields one vector per text."""
 
     def __init__(self, drop: int = 0) -> None:
-        self.calls: list[list[str]] = []
+        self.calls: list[tuple[list[str], int]] = []
         self.drop = drop
 
-    def create(self, *, model: str, input: list[str]) -> Any:
-        self.calls.append(input)
-        data = [
-            SimpleNamespace(index=i, embedding=[float(len(text)), 1.0])
-            for i, text in enumerate(input)
-        ]
-        return SimpleNamespace(data=data[::-1][self.drop :])
+    def embed(self, documents: list[str], batch_size: int = 256) -> Iterator[Any]:
+        self.calls.append((documents, batch_size))
+        for text in documents[self.drop :]:
+            yield np.array([float(len(text)), 1.0])
 
 
-def make_openai_embedder(fake: FakeEmbeddings) -> OpenAIEmbedder:
-    return OpenAIEmbedder(cast(OpenAI, SimpleNamespace(embeddings=fake)), "model-x", batch_size=2)
-
-
-def test_openai_embeddings_are_batched_ordered_and_normalized() -> None:
-    fake = FakeEmbeddings()
-    vectors = make_openai_embedder(fake).embed(["a", "bbb", "cc"])
-    assert fake.calls == [["a", "bbb"], ["cc"]]
+def test_local_embeddings_are_normalized_and_named() -> None:
+    fake = FakeTextEmbedding()
+    embedder = LocalEmbedder(fake, "BAAI/bge-small-en-v1.5", batch_size=2)
+    vectors = embedder.embed(["a", "bbb", "cc"])
+    assert embedder.name == "BAAI/bge-small-en-v1.5"
+    assert fake.calls == [(["a", "bbb", "cc"], 2)]
+    assert vectors.dtype == np.float32
     assert np.allclose(np.linalg.norm(vectors, axis=1), 1)
     assert np.allclose(vectors[:, 0] / vectors[:, 1], [1, 3, 2])
 
 
 def test_missing_embeddings_are_an_error() -> None:
     with pytest.raises(RuntimeError, match="Expected 2 embeddings"):
-        make_openai_embedder(FakeEmbeddings(drop=1)).embed(["a", "b"])
+        LocalEmbedder(FakeTextEmbedding(drop=1), "m").embed(["a", "b"])
     with pytest.raises(ValueError, match="No texts"):
-        make_openai_embedder(FakeEmbeddings()).embed([])
+        LocalEmbedder(FakeTextEmbedding(), "m").embed([])
 
 
 def test_hash_embeddings_are_stable_and_handle_empty_text() -> None:

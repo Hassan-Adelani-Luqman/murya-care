@@ -1,12 +1,12 @@
 """Embedding providers. Every provider returns one unit-length row per text."""
 
 import hashlib
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
-from openai import OpenAI
 
 from app.services.text import search_terms
 
@@ -47,26 +47,36 @@ class HashEmbedder:
         return _unit_rows(vectors)
 
 
-class OpenAIEmbedder:
-    """Embeddings from OpenAI, or from any service with an OpenAI-compatible endpoint."""
+class TextEmbeddingModel(Protocol):
+    """The part of ``fastembed.TextEmbedding`` that is used here."""
 
-    def __init__(self, client: OpenAI, model: str, batch_size: int = 128) -> None:
-        self._client = client
+    def embed(self, documents: list[str], batch_size: int = ...) -> Iterable[NDArray[Any]]: ...
+
+
+class LocalEmbedder:
+    """Embeddings computed on this machine by a small ONNX model, so no text leaves it."""
+
+    def __init__(self, model: TextEmbeddingModel, name: str, batch_size: int = 64) -> None:
         self._model = model
+        self._name = name
         self._batch_size = batch_size
 
     @property
     def name(self) -> str:
-        return self._model
+        return self._name
 
     def embed(self, texts: Sequence[str]) -> Vectors:
         if not texts:
             raise ValueError("No texts to embed")
-        rows: list[list[float]] = []
-        for start in range(0, len(texts), self._batch_size):
-            batch = list(texts[start : start + self._batch_size])
-            response = self._client.embeddings.create(model=self._model, input=batch)
-            rows.extend(item.embedding for item in sorted(response.data, key=lambda d: d.index))
+        rows = list(self._model.embed(list(texts), batch_size=self._batch_size))
         if len(rows) != len(texts):
             raise RuntimeError(f"Expected {len(texts)} embeddings but received {len(rows)}")
         return _unit_rows(np.asarray(rows, dtype=np.float32))
+
+
+def load_local_embedder(model_name: str, cache_dir: Path) -> LocalEmbedder:
+    """Load a fastembed model, downloading it into ``cache_dir`` the first time."""
+    from fastembed import TextEmbedding  # imported here so tests never load ONNX Runtime
+
+    model = TextEmbedding(model_name=model_name, cache_dir=str(cache_dir))
+    return LocalEmbedder(model, model_name)

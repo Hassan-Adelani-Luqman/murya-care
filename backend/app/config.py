@@ -11,8 +11,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / "data" / "manifest.json"
 RAW_GUIDELINES_DIR = REPO_ROOT / "data" / "raw_guidelines"
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
+MODEL_CACHE_DIR = REPO_ROOT / "data" / "models"
 
-ASRProviderName = Literal["openai", "mms_kenlm", "mock"]
+ASRProviderName = Literal["whisper", "mms_kenlm", "mock"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
 
 
@@ -26,21 +27,26 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    openai_api_key: SecretStr | None = None
+    # Any service with an OpenAI-compatible API. The default is Groq's free tier.
+    inference_api_key: SecretStr | None = None
+    inference_base_url: HttpUrl = HttpUrl("https://api.groq.com/openai/v1")
 
-    # Model names live here, not in code, because OpenAI retires them on short notice.
-    openai_generation_model: str = "gpt-6-luna"
-    openai_embedding_model: str = "text-embedding-3-small"
-    openai_asr_model: str = "gpt-transcribe"
-    openai_tts_model: str = "gpt-realtime-2.1-mini"
-    # "none" keeps answers fast and allows temperature 0. Some models reject it.
-    openai_reasoning_effort: ReasoningEffort = "none"
+    # Model names live here, not in code, because providers retire them on short notice.
+    generation_model: str = "openai/gpt-oss-120b"
+    # Unset means the parameter is not sent. gpt-oss on Groq accepts low, medium and high.
+    reasoning_effort: ReasoningEffort | None = "low"
+    asr_model: str = "whisper-large-v3"
 
-    asr_provider: ASRProviderName = "openai"
+    # Runs locally through fastembed. Changing it means rebuilding the index.
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    model_cache_dir: Path = MODEL_CACHE_DIR
+
+    asr_provider: ASRProviderName = "whisper"
     mms_asr_endpoint_url: HttpUrl | None = None
 
-    # A query is out of scope only when it falls below both of these.
-    min_retrieval_score: float = Field(default=0.32, ge=0.0, le=1.0)
+    # A query is out of scope only when it falls below both of these. 0.69 was calibrated for
+    # bge-small-en-v1.5 (see data/README.md). Recalibrate if EMBEDDING_MODEL changes.
+    min_retrieval_score: float = Field(default=0.69, ge=0.0, le=1.0)
     min_lexical_coverage: float = Field(default=0.3, ge=0.0, le=1.0)
 
     database_url: str = f"sqlite:///{REPO_ROOT / 'muryacare.db'}"

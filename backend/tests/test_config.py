@@ -13,10 +13,14 @@ from app.config import REPO_ROOT, Settings, get_settings
 def test_defaults_match_the_spec() -> None:
     settings = Settings()
 
-    assert settings.openai_api_key is None
-    assert settings.asr_provider == "openai"
+    assert settings.inference_api_key is None
+    assert str(settings.inference_base_url) == "https://api.groq.com/openai/v1"
+    assert settings.generation_model == "openai/gpt-oss-120b"
+    assert settings.reasoning_effort == "low"
+    assert settings.embedding_model == "BAAI/bge-small-en-v1.5"
+    assert settings.asr_provider == "whisper"
     assert settings.mms_asr_endpoint_url is None
-    assert settings.min_retrieval_score == 0.32
+    assert settings.min_retrieval_score == 0.69
     assert settings.allowed_origins == ["http://localhost:3000"]
 
 
@@ -35,22 +39,24 @@ def test_values_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_blank_values_fall_back_to_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("INFERENCE_API_KEY", "")
+    monkeypatch.setenv("REASONING_EFFORT", "")
     monkeypatch.setenv("MMS_ASR_ENDPOINT_URL", "")
 
     settings = Settings()
 
-    assert settings.openai_api_key is None
+    assert settings.inference_api_key is None
+    assert settings.reasoning_effort == "low"
     assert settings.mms_asr_endpoint_url is None
 
 
 def test_api_key_is_not_shown_when_settings_are_printed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-value")
+    monkeypatch.setenv("INFERENCE_API_KEY", "sk-test-value")
 
     settings = Settings()
 
-    assert settings.openai_api_key is not None
-    assert settings.openai_api_key.get_secret_value() == "sk-test-value"
+    assert settings.inference_api_key is not None
+    assert settings.inference_api_key.get_secret_value() == "sk-test-value"
     assert "sk-test-value" not in repr(settings)
 
 
@@ -58,6 +64,9 @@ def test_api_key_is_not_shown_when_settings_are_printed(monkeypatch: pytest.Monk
     ("name", "value"),
     [
         ("ASR_PROVIDER", "unknown"),
+        ("ASR_PROVIDER", "openai"),
+        ("REASONING_EFFORT", "maximum"),
+        ("INFERENCE_BASE_URL", "not-a-url"),
         ("MIN_RETRIEVAL_SCORE", "1.5"),
         ("MIN_RETRIEVAL_SCORE", "-0.1"),
         ("MMS_ASR_ENDPOINT_URL", "not-a-url"),

@@ -12,6 +12,8 @@ from pdf_factory import write_pdf
 
 from app.config import MANIFEST_PATH, RAW_GUIDELINES_DIR
 from app.schemas.corpus import Chunk, Extraction, Manifest
+from app.services import ingestion
+from app.services.embeddings import HashEmbedder
 from app.services.ingestion import (
     MAX_CHUNK_TOKENS,
     OVERLAP_TOKENS,
@@ -148,11 +150,33 @@ def test_unregistered_files_are_rejected(
     assert "blog_post.md" in capsys.readouterr().err
 
 
-def test_real_embeddings_need_an_api_key(
-    workspace: Path, capsys: pytest.CaptureFixture[str]
+def test_real_embeddings_use_the_configured_local_model(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    loaded: list[tuple[str, Path]] = []
+
+    def fake_load(model_name: str, cache_dir: Path) -> HashEmbedder:
+        loaded.append((model_name, cache_dir))
+        return HashEmbedder()
+
+    monkeypatch.setenv("EMBEDDING_MODEL", "some/model")
+    monkeypatch.setenv("MODEL_CACHE_DIR", str(workspace / "models"))
+    monkeypatch.setattr(ingestion, "load_local_embedder", fake_load)
+
+    assert run(workspace) == 0
+    assert loaded == [("some/model", workspace / "models")]
+
+
+def test_a_model_that_cannot_be_loaded_is_reported(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken_load(model_name: str, cache_dir: Path) -> HashEmbedder:
+        raise ValueError("no such model")
+
+    monkeypatch.setattr(ingestion, "load_local_embedder", broken_load)
+
     assert run(workspace) == 1
-    assert "OPENAI_API_KEY" in capsys.readouterr().err
+    assert "no such model" in capsys.readouterr().err
 
 
 def test_a_broken_manifest_is_reported(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
