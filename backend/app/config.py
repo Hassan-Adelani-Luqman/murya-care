@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     # Unset means the parameter is not sent. gpt-oss on Groq accepts low, medium and high.
     reasoning_effort: ReasoningEffort | None = "low"
     asr_model: str = "whisper-large-v3"
+    # The eval judge (evals/judge.py). Groq's free tier has no stronger model than the
+    # generator, so the judge thinks harder instead.
+    judge_model: str = "openai/gpt-oss-120b"
+    judge_reasoning_effort: ReasoningEffort | None = "high"
 
     # Runs locally through fastembed. Changing it means rebuilding the index.
     embedding_model: str = "BAAI/bge-small-en-v1.5"

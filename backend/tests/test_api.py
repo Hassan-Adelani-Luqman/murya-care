@@ -3,6 +3,7 @@
 import json
 import tempfile
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -469,19 +470,37 @@ async def test_bad_feedback_is_rejected(
 
 
 async def test_the_latest_eval_report_is_served(services: Services, tmp_path: Path) -> None:
-    report = tmp_path / "latest_report.json"
+    from app.schemas.evals import EvalReport, Metrics
+
+    report_file = tmp_path / "latest_report.json"
+    nothing = {name: None for name in Metrics.model_fields}
+    empty = Metrics.model_validate(nothing | {"cases": 0, "stage_p50_ms": {}, "stage_p95_ms": {}})
+    report = EvalReport(
+        run_id="r1",
+        created_at=datetime(2026, 12, 22, tzinfo=UTC),
+        mode="mock",
+        dataset="clinical_eval_v1.jsonl",
+        dataset_sha256="0" * 64,
+        models={"generation": "mock"},
+        metrics=empty,
+        slices={},
+        gates={},
+        passed=True,
+        complete=True,
+        cases=[],
+    )
     app = create_app(services)
-    app.dependency_overrides[evals.report_path] = lambda: report
+    app.dependency_overrides[evals.report_path] = lambda: report_file
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         assert (await client.get("/api/v1/evals/latest")).status_code == 404
-        report.write_text('{"run_id": "r1", "metrics": {}}', encoding="utf-8")
-        assert (await client.get("/api/v1/evals/latest")).json()["run_id"] == "r1"
-        report.write_text("{broken", encoding="utf-8")
-        assert (await client.get("/api/v1/evals/latest")).status_code == 503
-        report.write_text("[1, 2]", encoding="utf-8")
-        assert (await client.get("/api/v1/evals/latest")).status_code == 503
+        report_file.write_text(report.model_dump_json(), encoding="utf-8")
+        body = (await client.get("/api/v1/evals/latest")).json()
+        assert body["run_id"] == "r1" and body["mode"] == "mock"
+        for broken in ("{broken", '{"run_id": "r1"}'):
+            report_file.write_text(broken, encoding="utf-8")
+            assert (await client.get("/api/v1/evals/latest")).status_code == 503
 
 
 # --- Rate limits and CORS ---

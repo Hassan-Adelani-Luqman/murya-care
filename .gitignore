@@ -31,3 +31,5 @@ data/processed/
 .idea/
 .vscode/
 data/models/
+evals/reports/*.progress.jsonl
+evals/reports/mock_report.*

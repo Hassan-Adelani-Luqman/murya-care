@@ -51,6 +51,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
+[tool.hatch.build]
+# Editable installs also put the repository root on sys.path, so the repo-root evals/ package
+# can be run from here: python -m evals.run_evals
+dev-mode-dirs = [".", ".."]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
