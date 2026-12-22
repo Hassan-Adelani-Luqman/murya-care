@@ -18,6 +18,22 @@ dependencies = [
     "uvicorn>=0.58",
 ]
 
+[project.optional-dependencies]
+# Local MMS voices for spoken answers. Not needed for tests or CI: uv sync --extra voice
+voice = [
+    "torch>=2.0",
+    "transformers>=4.40",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+# CPU-only PyTorch: the default Linux wheels pull in gigabytes of CUDA libraries.
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [dependency-groups]
 dev = [
     "mypy>=2.5",
@@ -50,6 +66,12 @@ ignore = ["ANN401"]
 python_version = "3.11"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# Optional voice packages: not installed in CI, and too large to analyse.
+module = ["torch", "torch.*", "transformers", "transformers.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 module = "rank_bm25"
