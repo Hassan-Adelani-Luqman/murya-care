@@ -41,6 +41,16 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     model_cache_dir: Path = MODEL_CACHE_DIR
 
+    # Local Meta MMS voices for spoken answers (CC BY-NC 4.0). Needs: uv sync --extra voice
+    tts_model_en: str = "facebook/mms-tts-eng"
+    tts_model_ha: str = "facebook/mms-tts-hau"
+
+    # List prices in USD, for the cost estimate shown with each answer. Groq's free tier costs
+    # nothing, so these show what the same traffic would cost on its paid tier.
+    generation_usd_per_million_input_tokens: float = Field(default=0.33, ge=0.0)
+    generation_usd_per_million_output_tokens: float = Field(default=0.71, ge=0.0)
+    asr_usd_per_hour: float = Field(default=0.111, ge=0.0)
+
     asr_provider: ASRProviderName = "whisper"
     mms_asr_endpoint_url: HttpUrl | None = None
 

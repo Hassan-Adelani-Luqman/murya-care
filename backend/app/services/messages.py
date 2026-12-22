@@ -18,6 +18,8 @@ class Message(StrEnum):
     DANGER_SIGNS_REPORTED = "danger_signs_reported"
     STEPS_REMOVED = "steps_removed"
     SEE_STEPS = "see_steps"
+    SERVICE_UNAVAILABLE = "service_unavailable"
+    ASR_FALLBACK = "asr_fallback"
 
 
 _TEXT: dict[Message, dict[ResponseLanguage, str]] = {
@@ -73,6 +75,19 @@ _TEXT: dict[Message, dict[ResponseLanguage, str]] = {
     Message.STEPS_REMOVED: {
         "en": "Some advice was removed because it could not be checked against the source.",
         "ha": "An cire wasu shawarwari saboda ba a iya tabbatar da su daga jagorar ba.",
+    },
+    Message.SERVICE_UNAVAILABLE: {
+        "en": (
+            "MuryaCare could not prepare an answer right now. "
+            "Check the printed manual or ask a clinician."
+        ),
+        "ha": (
+            "MuryaCare ba ta iya shirya amsa yanzu ba. A duba littafin jagora ko a tambayi likita."
+        ),
+    },
+    Message.ASR_FALLBACK: {
+        "en": "The Hausa speech recogniser is not available, so the standard one was used.",
+        "ha": "Babu mai fahimtar maganar Hausa a yanzu, don haka an yi amfani da na yau da kullum.",
     },
     Message.SEE_STEPS: {
         "en": "Follow the steps below from the cited guideline.",

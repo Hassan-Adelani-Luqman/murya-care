@@ -1,0 +1,372 @@
+"""The end-to-end question flow: ASR, safety, retrieval, generation, verification, telemetry.
+
+Order matters. Red flags are found first, on the raw question, so no later refusal can hide an
+emergency. Personal details are scrubbed before the model sees the text. Every answer passes
+through ``verifier.verify``, and every early exit goes through ``verifier.build_refusal``, so
+the safety overrides always apply.
+"""
+
+import re
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from openai import OpenAI
+from pydantic import BaseModel, ConfigDict
+
+from app.config import PROCESSED_DIR, ASRProviderName, Settings
+from app.schemas.clinical import (
+    ClinicalGuidancePayload,
+    GuidanceDraft,
+    ResponseLanguage,
+    ResponseStatus,
+    SafetyFlag,
+)
+from app.schemas.corpus import Chunk, RetrievalResult
+from app.services.asr.base import ASRError, ASRProvider, ASRUnavailableError, TranscriptionResult
+from app.services.asr.mms_kenlm import MMSKenLMProvider
+from app.services.asr.mock_asr import MockASRProvider
+from app.services.asr.whisper_asr import WhisperASRProvider
+from app.services.embeddings import load_local_embedder
+from app.services.generator import (
+    Completion,
+    DetectedLanguage,
+    GenerationError,
+    GuidanceGenerator,
+    detect_language,
+    response_language,
+)
+from app.services.messages import Message, text
+from app.services.retrieval import CorpusIndex, HybridRetriever
+from app.services.safety import detect_prompt_injection, detect_red_flags, scrub_pii
+from app.services.verifier import (
+    VerificationResult,
+    build_language_refusal,
+    build_refusal,
+    verify,
+)
+
+MAX_QUESTION_CHARS = 1000
+_REDACTION = re.compile(r"\[REDACTED_[A-Z]+\]")
+# Groq bills every transcription as at least 10 seconds.
+MIN_BILLED_AUDIO_SECONDS = 10.0
+
+
+class InvalidQuestionError(ValueError):
+    """The question is empty or too long. The message is safe to show to the user."""
+
+
+class Retriever(Protocol):
+    def search(self, query: str) -> RetrievalResult: ...
+
+
+class Generator(Protocol):
+    def normalize_query(self, question: str) -> Completion[str]: ...
+
+    def draft(
+        self, question: str, chunks: Sequence[Chunk], language: ResponseLanguage
+    ) -> Completion[GuidanceDraft]: ...
+
+
+class StageTimings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asr_ms: int | None
+    safety_ms: int
+    retrieval_ms: int
+    generation_ms: int
+    verification_ms: int
+    total_ms: int
+
+
+class CostEstimate(BaseModel):
+    """What the turn would cost at the configured list prices (the free tier costs nothing)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_tokens: int
+    output_tokens: int
+    billed_audio_seconds: float
+    usd: float
+
+
+@dataclass(frozen=True)
+class Prices:
+    usd_per_million_input_tokens: float
+    usd_per_million_output_tokens: float
+    asr_usd_per_hour: float
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "Prices":
+        return cls(
+            settings.generation_usd_per_million_input_tokens,
+            settings.generation_usd_per_million_output_tokens,
+            settings.asr_usd_per_hour,
+        )
+
+    def estimate(self, input_tokens: int, output_tokens: int, audio_seconds: float) -> CostEstimate:
+        usd = (
+            input_tokens * self.usd_per_million_input_tokens / 1e6
+            + output_tokens * self.usd_per_million_output_tokens / 1e6
+            + audio_seconds * self.asr_usd_per_hour / 3600
+        )
+        return CostEstimate(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            billed_audio_seconds=audio_seconds,
+            usd=round(usd, 6),
+        )
+
+
+@dataclass(frozen=True)
+class PipelineResult:
+    guidance: ClinicalGuidancePayload
+    question: str
+    """The question with personal details removed. Safe to log."""
+    detected_language: DetectedLanguage
+    red_flags: list[str]
+    prompt_injection: SafetyFlag
+    pii_redactions: list[str]
+    search_query: str | None
+    retrieval: RetrievalResult | None
+    verification: VerificationResult | None
+    generation_error: str | None
+    transcription: TranscriptionResult | None
+    asr_notice: str | None
+    timings: StageTimings
+    cost: CostEstimate
+
+
+class _Stopwatch:
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._start = clock()
+        self._mark = self._start
+
+    def lap(self) -> int:
+        now = self._clock()
+        elapsed, self._mark = now - self._mark, now
+        return round(elapsed * 1000)
+
+    def total(self) -> int:
+        return round((self._clock() - self._start) * 1000)
+
+
+class ClinicalPipeline:
+    def __init__(
+        self,
+        *,
+        retriever: Retriever,
+        generator: Generator,
+        asr_providers: Mapping[ASRProviderName, ASRProvider],
+        default_asr: ASRProviderName,
+        prices: Prices,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
+        if default_asr not in asr_providers:
+            raise ValueError(f"No ASR provider named {default_asr!r}")
+        self._retriever = retriever
+        self._generator = generator
+        self._asr = dict(asr_providers)
+        self._default_asr = default_asr
+        self._prices = prices
+        self._clock = clock
+
+    def asr_status(self) -> dict[ASRProviderName, bool]:
+        """Which speech recognisers are ready, for the health check."""
+        return {name: provider.is_available() for name, provider in self._asr.items()}
+
+    def answer_text(
+        self, question: str, language_hint: ResponseLanguage | None = None
+    ) -> PipelineResult:
+        return self._answer(question, language_hint, _Stopwatch(self._clock), None, None, None)
+
+    def answer_voice(
+        self,
+        audio: bytes,
+        *,
+        filename: str,
+        language_hint: ResponseLanguage | None = None,
+        asr_provider: ASRProviderName | None = None,
+    ) -> PipelineResult:
+        """Transcribe in memory, then answer. Raises ``ASRError`` if nothing usable was heard."""
+        watch = _Stopwatch(self._clock)
+        transcription, notice = self._transcribe(audio, filename, language_hint, asr_provider)
+        asr_ms = watch.lap()
+        if not transcription.text:
+            raise ASRError(transcription.confidence_warning or "No speech was recognised.")
+        return self._answer(transcription.text, language_hint, watch, transcription, notice, asr_ms)
+
+    def _transcribe(
+        self,
+        audio: bytes,
+        filename: str,
+        language_hint: ResponseLanguage | None,
+        requested: ASRProviderName | None,
+    ) -> tuple[TranscriptionResult, str | None]:
+        name = requested or self._default_asr
+        provider = self._asr.get(name)
+        if provider is None:
+            raise ASRError(f"Unknown speech recogniser {name!r}.")
+        fallback = self._asr[self._default_asr]
+        notice_language: ResponseLanguage = language_hint or "en"
+        if not provider.is_available() and provider is not fallback:
+            notice = text(Message.ASR_FALLBACK, notice_language)
+            return fallback.transcribe(
+                audio, filename=filename, language_hint=language_hint
+            ), notice
+        try:
+            return provider.transcribe(audio, filename=filename, language_hint=language_hint), None
+        except ASRUnavailableError:
+            if provider is fallback:
+                raise
+            notice = text(Message.ASR_FALLBACK, notice_language)
+            return fallback.transcribe(
+                audio, filename=filename, language_hint=language_hint
+            ), notice
+
+    def _answer(
+        self,
+        question: str,
+        language_hint: ResponseLanguage | None,
+        watch: _Stopwatch,
+        transcription: TranscriptionResult | None,
+        asr_notice: str | None,
+        asr_ms: int | None,
+    ) -> PipelineResult:
+        question = question.strip()
+        if not question:
+            raise InvalidQuestionError("The question is empty.")
+        if len(question) > MAX_QUESTION_CHARS:
+            raise InvalidQuestionError(f"Questions are limited to {MAX_QUESTION_CHARS} characters.")
+
+        # 1. Safety first, on the raw text, then scrub before anything else sees it.
+        red_flags = detect_red_flags(question)
+        injection = detect_prompt_injection(question)
+        scrubbed, redactions = scrub_pii(question)
+        detected = detect_language(scrubbed)
+        language = response_language(detected, language_hint)
+        safety_ms = watch.lap()
+
+        input_tokens = output_tokens = 0
+        search_query: str | None = None
+        retrieval: RetrievalResult | None = None
+        verification: VerificationResult | None = None
+        generation_error: str | None = None
+        retrieval_ms = generation_ms = verification_ms = 0
+
+        if language is None:
+            guidance = build_language_refusal(red_flags)
+        elif injection.flagged:
+            guidance = build_refusal(ResponseStatus.REFUSED_SAFETY_POLICY, language, red_flags)
+        else:
+            try:
+                # 2. Search in English, because the manuals are in English. Redaction markers
+                # are noise to the search, so they are left out of the query.
+                search_query = " ".join(_REDACTION.sub(" ", scrubbed).split())
+                if detected == "ha":
+                    translation = self._generator.normalize_query(search_query)
+                    input_tokens += translation.input_tokens
+                    output_tokens += translation.output_tokens
+                    search_query = translation.value
+                    generation_ms += watch.lap()
+                retrieval = self._retriever.search(search_query)
+                retrieval_ms = watch.lap()
+
+                if retrieval.low_retrieval_confidence:
+                    guidance = build_refusal(
+                        ResponseStatus.REFUSED_OUT_OF_SCOPE, language, red_flags
+                    )
+                else:
+                    # 3. Draft from the passages, then check every claim.
+                    chunks = [found.chunk for found in retrieval.chunks]
+                    draft = self._generator.draft(scrubbed, chunks, language)
+                    input_tokens += draft.input_tokens
+                    output_tokens += draft.output_tokens
+                    generation_ms += watch.lap()
+                    verification = verify(
+                        draft.value,
+                        chunks,
+                        language=language,
+                        red_flags=red_flags,
+                        question=scrubbed,
+                    )
+                    guidance = verification.guidance
+                    verification_ms = watch.lap()
+            except GenerationError as error:
+                # Fail closed: no answer, but danger signs still make it an emergency.
+                generation_error = str(error)
+                generation_ms += watch.lap()
+                guidance = build_refusal(
+                    ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE,
+                    language,
+                    red_flags,
+                    message=text(Message.SERVICE_UNAVAILABLE, language),
+                )
+
+        audio_seconds = 0.0
+        if transcription is not None and transcription.provider == "whisper":
+            audio_seconds = max(transcription.duration_seconds or 0.0, MIN_BILLED_AUDIO_SECONDS)
+        timings = StageTimings(
+            asr_ms=asr_ms,
+            safety_ms=safety_ms,
+            retrieval_ms=retrieval_ms,
+            generation_ms=generation_ms,
+            verification_ms=verification_ms,
+            total_ms=watch.total(),
+        )
+        return PipelineResult(
+            guidance=guidance,
+            question=scrubbed,
+            detected_language=detected,
+            red_flags=red_flags,
+            prompt_injection=injection,
+            pii_redactions=redactions,
+            search_query=search_query,
+            retrieval=retrieval,
+            verification=verification,
+            generation_error=generation_error,
+            transcription=transcription,
+            asr_notice=asr_notice,
+            timings=timings,
+            cost=self._prices.estimate(input_tokens, output_tokens, audio_seconds),
+        )
+
+
+def create_pipeline(settings: Settings) -> ClinicalPipeline:
+    """Build the pipeline from settings: the index on disk, the local model, the remote API."""
+    if settings.inference_api_key is None:
+        raise RuntimeError("Set INFERENCE_API_KEY in .env (see .env.example)")
+    client = OpenAI(
+        api_key=settings.inference_api_key.get_secret_value(),
+        base_url=str(settings.inference_base_url),
+        max_retries=3,  # the SDK backs off exponentially on 429 and 5xx
+        timeout=60.0,
+    )
+    retriever = HybridRetriever(
+        CorpusIndex.load(PROCESSED_DIR),
+        load_local_embedder(settings.embedding_model, settings.model_cache_dir),
+        min_dense_score=settings.min_retrieval_score,
+        min_lexical_coverage=settings.min_lexical_coverage,
+    )
+    generator = GuidanceGenerator(
+        client, settings.generation_model, reasoning_effort=settings.reasoning_effort
+    )
+    mms_url = str(settings.mms_asr_endpoint_url) if settings.mms_asr_endpoint_url else None
+    providers: dict[ASRProviderName, ASRProvider] = {
+        "whisper": WhisperASRProvider(client, settings.asr_model),
+        "mms_kenlm": MMSKenLMProvider(mms_url),
+    }
+    if settings.asr_provider == "mock":  # only when asked for: it treats uploads as text
+        providers["mock"] = MockASRProvider()
+    default: ASRProviderName = settings.asr_provider
+    if not providers[default].is_available():
+        default = "whisper"
+    return ClinicalPipeline(
+        retriever=retriever,
+        generator=generator,
+        asr_providers=providers,
+        default_asr=default,
+        prices=Prices.from_settings(settings),
+    )
