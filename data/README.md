@@ -47,6 +47,25 @@ the higher dose.
 - **Text extracted automatically from the PDFs:** extraction scrambles some tables and temperatures.
   `--include-pdfs` adds it for experiments, marked as unreviewed.
 
+## Search threshold calibration
+
+`MIN_RETRIEVAL_SCORE` was set on 2026-12-22 with the local `BAAI/bge-small-en-v1.5` model and the
+seed excerpts. A question counts as out of scope only if its best dense score is below the
+threshold **and** its best word coverage is below `MIN_LEXICAL_COVERAGE` (0.3).
+
+| Questions | Count | Right passage in top 6 | Dense score when coverage < 0.3 |
+|---|---|---|---|
+| In scope (the retrieval test set plus 6 more) | 17 | 11 of 11 checked | 0.734 (the only such question) |
+| Out of scope (the test set plus 6 more) | 12 | n/a | 0.419 to 0.654 |
+
+The threshold is the midpoint, **0.69**. Two out-of-scope questions ("treatment for HIV in
+adults", "a diet for weight loss") share enough words with the excerpts to pass the gate. For
+those, the model's out-of-scope rule and the verifier's citation checks are the safety net.
+
+This bge model scores even unrelated text around 0.4 to 0.6, so the threshold must be
+recalibrated whenever `EMBEDDING_MODEL` changes. The offline tests use the hash embedder with its
+own threshold of 0.32.
+
 ## Copyright
 
 Three manuals are "All rights reserved" by WHO. The 2019 young infant booklet is licensed

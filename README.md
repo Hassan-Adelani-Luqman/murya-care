@@ -3,8 +3,9 @@
 A multilingual (English and Hausa) voice assistant that helps community health workers look up
 approved WHO guidance. It is decision support only: it does not diagnose or prescribe.
 
-The full specification is in [SPEC.md](SPEC.md). The project is built in phases, and only the
-guideline search index (Phases 0 and 1) exists so far.
+The full specification is in [SPEC.md](SPEC.md). The project is built in phases. So far it has
+the guideline search index (Phase 1) and the safety checks, answer generator and verifier
+(Phase 2), but no API or user interface yet.
 
 **This is a demo. Do not use it to care for patients.** No clinician has reviewed its content.
 
@@ -17,6 +18,20 @@ cp .env.example .env
 cd backend && uv sync
 cd ../frontend && npm ci
 ```
+
+## AI services
+
+The demo runs on free services:
+
+| Job | Service |
+|---|---|
+| Answers and Hausa query translation | `openai/gpt-oss-120b` on Groq's free tier |
+| Speech recognition | `whisper-large-v3` on Groq |
+| Search embeddings | `BAAI/bge-small-en-v1.5`, run locally (about 70 MB, downloaded on first use) |
+| Spoken answers | Meta MMS voices, run locally (Phase 3) |
+
+To use Groq, create a free key at [console.groq.com/keys](https://console.groq.com/keys) and put
+it in `.env` as `INFERENCE_API_KEY`. Never commit `.env` or paste the key anywhere else.
 
 ## Checks
 
@@ -35,6 +50,6 @@ Run these from the repository root. [data/README.md](data/README.md) explains wh
 # Offline test index, no API key needed
 uv run --project backend python -m app.services.ingestion --mock
 
-# Real index, needs OPENAI_API_KEY in .env
+# Real index, computed locally. Downloads the embedding model the first time; no key needed.
 uv run --project backend python -m app.services.ingestion
 ```

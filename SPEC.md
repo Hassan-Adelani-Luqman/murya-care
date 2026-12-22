@@ -7,24 +7,40 @@
 
 ---
 
+## Revision Notes (2026-12-22): Free AI stack and hosting
+
+These choices replace the OpenAI models and the Render / Fly.io hosting below. Where this section and later text disagree, this section applies.
+
+* **Answers and query translation:** `openai/gpt-oss-120b` on Groq's free tier. The code still uses the official OpenAI SDK, pointed at Groq's OpenAI-compatible endpoint (`INFERENCE_BASE_URL`), so another compatible service can be swapped in through config. Strict Structured Outputs are used, with `reasoning_effort=low` and `temperature=0` (Groq turns 0 into 1e-8).
+* **Embeddings:** `BAAI/bge-small-en-v1.5`, run locally through `fastembed` (ONNX Runtime, no PyTorch). Hausa questions are translated to English before search, so an English model is enough. The model is about 67 MB and peaks at about 380 MB of memory while building the index.
+* **Retrieval threshold:** `MIN_RETRIEVAL_SCORE` is now `0.69`, calibrated for this model (see `data/README.md`). Offline tests keep the hash embedder's own threshold.
+* **Speech recognition:** `whisper-large-v3` on Groq. Whisper is weak on Hausa, so typed Hausa input stays fully supported, and the `MMSKenLMProvider` adapter remains the route to a better Hausa recogniser.
+* **Spoken output:** Meta MMS-TTS voices (`facebook/mms-tts-hau`, and `facebook/mms-tts-eng` for English), run locally on CPU. They read the text exactly, so the transcript check for the conversational OpenAI voice is no longer needed. They are licensed CC BY-NC 4.0, which allows this non-commercial demo with credit to Meta. Hausa audio carries an "unreviewed voice" notice.
+* **Hosting:** Backend on Azure Container Apps (Consumption plan, scale to zero, image on GitHub Container Registry), paid from the Azure for Students credit. Frontend on Vercel's free Hobby plan. Container Apps storage is temporary, so the SQLite audit log resets on restart unless an Azure Files share is mounted.
+* **Cost:** $0 per turn on the free tiers. Groq's free limits are about 10 requests a minute and 100 a day per model (check the account's limits page), which is enough for a demo.
+* **Terms:** Groq's policy restricts fully automated decisions with serious impact in healthcare, which fits a demo with invented scenarios and a human in the loop.
+
+**Still open:**
+* Live tests need an `INFERENCE_API_KEY` from Groq: Hausa transcription quality, strict Structured Outputs with `GuidanceDraft`, and the rate limits in practice.
+
 ## Revision Notes (2026-12-20)
 
 This revision records changes accepted before Phase 1, plus findings from Phase 1. Where an older copy of this file differs, this one applies.
 
 * **Purpose:** This is a demo. It is not for real health workers or patients. Use invented scenarios only.
 
-* **Models:** OpenAI [shuts down](https://developers.openai.com/api/docs/deprecations) `tts-1` on 2027-01-06, `gpt-4o-mini` on 2027-01-14, and `whisper-1` and `gpt-4o-mini-transcribe` on 2027-02-26. They are replaced by `gpt-realtime-2.1-mini`, `gpt-6-luna` and `gpt-transcribe`. Model names live in config.
-* **Spoken output:** The new speech model is conversational and could paraphrase, so audio is played only if its transcript matches our text. Hausa audio is off until a voice is approved. The model returns PCM, so `/api/v1/tts` returns WAV instead of MP3.
+* **Models (superseded on 2026-12-22 by the free stack above):** OpenAI [shuts down](https://developers.openai.com/api/docs/deprecations) `tts-1` on 2027-01-06, `gpt-4o-mini` on 2027-01-14, and `whisper-1` and `gpt-4o-mini-transcribe` on 2027-02-26. They are replaced by `gpt-realtime-2.1-mini`, `gpt-6-luna` and `gpt-transcribe`. Model names live in config.
+* **Spoken output (superseded on 2026-12-22 by MMS-TTS):** The new speech model is conversational and could paraphrase, so audio is played only if its transcript matches our text. Hausa audio is off until a voice is approved. The model returns PCM, so `/api/v1/tts` returns WAV instead of MP3.
 * **Corpus:** Three of the four WHO manuals are "All rights reserved"; only the 2019 young infant booklet is openly licensed (CC BY-NC-SA 3.0 IGO). Only short attributed excerpts are committed. The CHW manual takes precedence where manuals disagree.
 * **Page numbers:** Some manuals use labels such as "D28", so the cited page is text, not a number.
 * **Safety:** Red flags are checked before any refusal, and every number and medicine in an answer is checked against the cited text.
 * **Evals:** Scores are also reported from before the verifier and overrides, so the safety layer cannot hide model errors.
 
 **Still open:**
-* Which AI provider? OpenAI is the default. Gemini supports Hausa speech, but its [terms](https://ai.google.dev/gemini-api/terms) prohibit use "to provide medical advice". Phase 1 code works with either.
+* ~~Which AI provider?~~ Decided 2026-12-22: Groq free tier plus local models (see above). Gemini was ruled out because its [terms](https://ai.google.dev/gemini-api/terms) prohibit use "to provide medical advice".
 * Will the repository be public? It stays private until WHO permission is settled.
 * Who reviews the clinical excerpts and the Hausa terms? Both are labelled "unreviewed" until someone does.
-* Does `gpt-transcribe` accept Hausa (`ha`), and does `gpt-6-luna` accept `temperature=0`? Both need a live test.
+* ~~Does `gpt-transcribe` accept Hausa, and does `gpt-6-luna` accept `temperature=0`?~~ Replaced by the Groq live tests above.
 
 ---
 
@@ -33,7 +49,7 @@ This revision records changes accepted before Phase 1, plus findings from Phase 
 Frontline Community Health Workers frequently operate in noisy clinics or rural visits with limited connectivity, low literacy in English medical terminology, and high patient volume. Generic LLMs fail in this environment because they hallucinate dosing/treatment advice, miss urgent danger signs, underperform on low-resource languages and accented speech, and lack verifiable citations to Ministry of Health / WHO protocols.
 
 **MuryaCare** solves this by combining:
-1. **Voice-first multilingual input** via a pluggable ASR layer (OpenAI `gpt-transcribe` default + pluggable adapter for Hugging Face `MMS-1B-FL102` + `KenLM` decoding).
+1. **Voice-first multilingual input** via a pluggable ASR layer (Whisper on Groq by default + pluggable adapter for Hugging Face `MMS-1B-FL102` + `KenLM` decoding).
 2. **Strict hybrid RAG** over approved WHO clinical manuals (no ungrounded medical knowledge).
 3. **Structured JSON generation with programmatic citation verification** (every clinical recommendation maps to an exact guideline document, section, and page).
 4. **Two-layer clinical safety & red-flag escalation** (deterministic emergency pre-screen + model-level triage classification + prompt-injection defense).
@@ -42,7 +58,7 @@ Frontline Community Health Workers frequently operate in noisy clinics or rural 
 ### Explicit Non-Goals (Out of Scope for v1)
 * **Not an autonomous diagnostic or prescribing system.** The system must never invent drug dosages not explicitly present in retrieved guideline chunks or override clinician judgment.
 * **No patient EHR storage or longitudinal patient records.** All queries are stateless clinical protocol lookups; PII is actively scrubbed before logging.
-* **No heavy orchestration frameworks.** Do **not** use LangChain, LlamaIndex, or CrewAI. Implement clean, inspectable Python modules using the official OpenAI SDK, Pydantic v2, and standard libraries.
+* **No heavy orchestration frameworks.** Do **not** use LangChain, LlamaIndex, or CrewAI. Implement clean, inspectable Python modules using the official OpenAI SDK (pointed at any OpenAI-compatible service), Pydantic v2, `fastembed` for local embeddings, and standard libraries.
 * **No paid GPU hosting required for v1.** Heavy local ASR (`MMS-1B + KenLM`) runs behind an optional pluggable provider interface so the cloud demo runs reliably on standard CPU instances.
 
 ---
@@ -54,13 +70,13 @@ Frontline Community Health Workers frequently operate in noisy clinics or rural 
 | Layer | Technology | Rationale |
 | :--- | :--- | :--- |
 | **Backend API** | Python 3.11+, FastAPI, Pydantic v2, Uvicorn | Async I/O, strict schema validation, clean OpenAPI docs |
-| **LLM & Speech** | OpenAI Python SDK (`gpt-6-luna` for generation, a stronger model for the eval judge, `text-embedding-3-small` for embeddings, `gpt-transcribe` for ASR, `gpt-realtime-2.1-mini` via the Realtime API for audio playback). All names are set in config | Low latency, native Structured Outputs, low cost (target: under $0.015/turn) |
-| **Pluggable ASR** | `ASRProvider` Protocol (`OpenAIASRProvider`, `MMSKenLMProvider`, `MockASRProvider`) | Supports cloud demo today while directly integrating custom low-resource Hausa ASR pipelines |
+| **LLM & Speech** | OpenAI Python SDK against Groq's OpenAI-compatible API (`openai/gpt-oss-120b` for generation and the eval judge, `whisper-large-v3` for ASR). Local `fastembed` with `BAAI/bge-small-en-v1.5` for embeddings. Local MMS-TTS (`facebook/mms-tts-hau`, `facebook/mms-tts-eng`) for audio playback. All names are set in config | Free tiers and local models, native Structured Outputs (target: $0/turn, at most $0.015/turn on paid tiers) |
+| **Pluggable ASR** | `ASRProvider` Protocol (`WhisperASRProvider`, `MMSKenLMProvider`, `MockASRProvider`) | Supports cloud demo today while directly integrating custom low-resource Hausa ASR pipelines |
 | **Hybrid Retrieval** | `rank_bm25` (BM25Okapi) + NumPy normalized dense cosine search + Reciprocal Rank Fusion (RRF) + SQLite metadata index | Zero external vector DB ops, deterministic local tests, sub-50ms retrieval over thousands of clinical chunks |
 | **Audit & Feedback DB** | SQLite (dev/single-node) via SQLAlchemy 2.0 (PostgreSQL-compatible schema) | Zero-friction setup. Use Postgres on hosts without a persistent disk, where SQLite data would be lost |
 | **Frontend** | Next.js (App Router), TypeScript (strict), Tailwind CSS, Zod | Mobile-first, accessible (WCAG AA), zero layout shift, clean citation inspector |
 | **Testing & Quality** | `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `vitest`, Playwright | Fast deterministic unit/integration tests using mocked model adapters in CI |
-| **Deployment** | Frontend on Vercel; Backend on Render / Fly.io (Dockerized) | Free/low-cost production hosting with HTTPS for browser microphone access |
+| **Deployment** | Frontend on Vercel (Hobby); Backend on Azure Container Apps (Dockerized, image on GitHub Container Registry) | Free with the Azure for Students credit, HTTPS for browser microphone access |
 
 ### Repository Structure
 
@@ -91,20 +107,20 @@ muryacare/
 │   │   ├── services/
 │   │   │   ├── ingestion.py          # PDF/MD parser, section-aware chunker, index builder
 │   │   │   ├── sources.py            # Downloads WHO PDFs, checks excerpts against them
-│   │   │   ├── embeddings.py         # Embedding providers (OpenAI-compatible + offline test stand-in)
+│   │   │   ├── embeddings.py         # Embedding providers (local fastembed + offline test stand-in)
 │   │   │   ├── text.py               # Shared text normalization & search terms
 │   │   │   ├── retrieval.py          # BM25 + dense vector + RRF hybrid retriever + confidence gating
 │   │   │   ├── safety.py             # Deterministic red-flag detector, prompt-injection filter, PII scrubber
-│   │   │   ├── generator.py          # OpenAI Structured Outputs + strict grounding prompt
+│   │   │   ├── generator.py          # Structured Outputs (OpenAI SDK, Groq endpoint) + strict grounding prompt
 │   │   │   ├── verifier.py           # Programmatic citation & number validator, post-generation safety enforcer
 │   │   │   ├── quantities.py         # Reads numbers and units in English and Hausa for the verifier
 │   │   │   ├── messages.py           # Fixed user-facing text (refusals, referral, disclaimer) in en/ha
 │   │   │   ├── asr/
 │   │   │   │   ├── base.py           # ASRProvider Protocol & TranscriptionResult
-│   │   │   │   ├── openai_asr.py     # gpt-transcribe implementation
+│   │   │   │   ├── whisper_asr.py    # Whisper on Groq (OpenAI-compatible transcription API)
 │   │   │   │   ├── mms_kenlm.py      # Pluggable MMS-1B-FL102 + KenLM adapter (HTTP/local hook)
 │   │   │   │   └── mock_asr.py       # Deterministic adapter for CI testing
-│   │   │   ├── tts.py                # Text-to-speech synthesis with transcript check (English only for now)
+│   │   │   ├── tts.py                # Local MMS-TTS synthesis (Hausa and English) returning WAV
 │   │   │   ├── pipeline.py           # End-to-end orchestrator with stage latency & cost telemetry
 │   │   │   └── audit.py              # PII-redacted query telemetry & CHW feedback persistence
 │   │   └── routers/
@@ -161,7 +177,7 @@ muryacare/
 ### Flow A: Voice Clinical Query (Happy Path)
 1. CHW selects input/output language (`Auto`, `English`, or `Hausa`) and records a spoken question in the browser (`audio/webm` or `audio/mp4`, max 60 seconds, max 10 MB).
 2. Frontend uploads audio via `POST /api/v1/query/voice`.
-3. Backend routes audio to the configured `ASRProvider` (default: OpenAI `gpt-transcribe`; optional: `mms_kenlm` if enabled), capturing `transcript`, `detected_language`, `asr_provider`, and `asr_latency_ms`.
+3. Backend routes audio to the configured `ASRProvider` (default: `whisper-large-v3` on Groq; optional: `mms_kenlm` if enabled), capturing `transcript`, `detected_language`, `asr_provider`, and `asr_latency_ms`.
 4. **Safety Pre-Screen (`safety.py`):**
    * Runs the deterministic red-flag detector **first**, so that no later refusal can hide an emergency (e.g., child unconscious/lethargic, convulsions, unable to drink/breastfeed, severe chest indrawing, heavy postpartum bleeding, stiff neck) in English and Hausa equivalents. Only clear negations ("no convulsions") are treated as absent; anything uncertain escalates.
    * Scrubs obvious PII patterns (phone numbers, patient full names after "patient name is...", national IDs) before the text is logged **or sent to the LLM**, while keeping clinical semantics intact.
@@ -170,9 +186,9 @@ muryacare/
    * If query is in Hausa (or code-switched Hausa/English), translates/normalizes a clinical English search query *alongside* the original query (since WHO source manuals are English) while preserving the user's requested output language.
    * If the query is in any other language, asks the user to switch to English or Hausa.
    * Executes BM25 sparse search + dense cosine search over approved WHO guideline chunks and merges top candidates using Reciprocal Rank Fusion (`k=60`), returning top-`K` (`K=6`) chunks with relevance scores.
-   * **Confidence Gating:** If top dense similarity is below `MIN_RETRIEVAL_SCORE` (configurable, default `0.32`) and no chunk is a strong word match, flags `low_retrieval_confidence = True` to trigger a safe `REFUSED_OUT_OF_SCOPE` rather than hallucination. A strong word match means one chunk contains at least `MIN_LEXICAL_COVERAGE` (default `0.3`) of the query's informative words, because raw BM25 scores have no fixed scale. Both limits need tuning with real embeddings.
+   * **Confidence Gating:** If top dense similarity is below `MIN_RETRIEVAL_SCORE` (configurable, default `0.69`, calibrated for `bge-small-en-v1.5`) and no chunk is a strong word match, flags `low_retrieval_confidence = True` to trigger a safe `REFUSED_OUT_OF_SCOPE` rather than hallucination. A strong word match means one chunk contains at least `MIN_LEXICAL_COVERAGE` (default `0.3`) of the query's informative words, because raw BM25 scores have no fixed scale. Recalibrate both if the embedding model changes.
 6. **Grounded Structured Generation (`generator.py`):**
-   * Calls OpenAI Structured Outputs (`gpt-6-luna`, with `temperature=0.0` if the model accepts it) with strict system instructions: answer **only** from the numbered retrieved chunks; output in the user's language (`en` or `ha`); attach `chunk_id` citations to every clinical claim; return `REFUSED_INSUFFICIENT_EVIDENCE` if the chunks contain no usable evidence.
+   * Calls strict Structured Outputs (`openai/gpt-oss-120b` on Groq, `reasoning_effort=low`, with `temperature=0.0` if the model accepts it) with strict system instructions: answer **only** from the numbered retrieved chunks; output in the user's language (`en` or `ha`); attach `chunk_id` citations to every clinical claim; return `REFUSED_INSUFFICIENT_EVIDENCE` if the chunks contain no usable evidence.
 7. **Programmatic Verification & Safety Override (`verifier.py`):**
    * Validates that every `citation.chunk_id` exists in the retrieved chunk set (strips or fails closed if an unverified ID appears).
    * If deterministic red-flag detector fired in Step 4, **forces** `triage_level = "EMERGENCY"` and `escalation_required = True` regardless of what the LLM predicted (fail-safe invariant). This applies to refusals too, which then carry a fixed urgent-referral message.
@@ -182,7 +198,7 @@ muryacare/
    * Computes stage latencies (`asr_ms`, `retrieval_ms`, `generation_ms`, `total_ms`) and estimated USD cost.
    * Writes a PII-redacted audit record to SQLite.
    * Returns structured JSON to the frontend.
-9. **Optional Audio Playback:** CHW clicks "Listen" (`POST /api/v1/tts`) to hear the concise guidance and escalation notice read aloud. Audio is returned only if its transcript matches the requested text. For Hausa, the button is disabled with a visible notice until a voice is approved.
+9. **Optional Audio Playback:** CHW clicks "Listen" (`POST /api/v1/tts`) to hear the concise guidance and escalation notice read aloud by a local MMS-TTS voice, which reads the text exactly. Hausa audio shows an "unreviewed voice" notice.
 
 ### Flow B: Red-Flag Emergency Escalation
 1. CHW asks: *"A 9-month-old baby has had fever for 2 days, just had a convulsion, and cannot breastfeed."* (or Hausa equivalent: *"Yaro dan wata tara yana zazzabi kwana biyu, ya yi farfadiya, kuma ba ya iya shan nono."*).
@@ -230,19 +246,19 @@ muryacare/
   class TranscriptionResult(BaseModel):
       text: str
       detected_language: str          # ISO 639-1: "en", "ha", etc.
-      provider: str                   # "openai" | "mms_kenlm" | "mock"
+      provider: str                   # "whisper" | "mms_kenlm" | "mock"
       duration_seconds: float | None
       latency_ms: int
       confidence_warning: str | None  # Flagged if transcript is very short/empty or noisy
   ```
-* **`OpenAIASRProvider` (Default):** Uses `gpt-transcribe`. Supports `webm`, `mp3`, `mp4`, `wav`, `m4a`, `ogg` up to 10 MB; accepts optional language hint (`en`, `ha`, or auto).
-* **`MMSKenLMProvider` (Pluggable Adapter):** Clean adapter invoking an external inference endpoint (`MMS_ASR_ENDPOINT_URL`) or local Hugging Face + KenLM decoder matching the Shallow Fusion / Density Ratio Rescoring workflow for Hausa medical speech. If unconfigured, cleanly reports unavailable in `/api/v1/health` and falls back to `OpenAIASRProvider` with a visible notice.
+* **`WhisperASRProvider` (Default):** Uses `whisper-large-v3` through Groq's OpenAI-compatible transcription API. Supports `webm`, `mp3`, `mp4`, `wav`, `m4a`, `ogg` up to 10 MB; accepts optional language hint (`en`, `ha`, or auto). Groq bills at least 10 seconds per request.
+* **`MMSKenLMProvider` (Pluggable Adapter):** Clean adapter invoking an external inference endpoint (`MMS_ASR_ENDPOINT_URL`) or local Hugging Face + KenLM decoder matching the Shallow Fusion / Density Ratio Rescoring workflow for Hausa medical speech. If unconfigured, cleanly reports unavailable in `/api/v1/health` and falls back to `WhisperASRProvider` with a visible notice.
 
 ### FR-3: Hybrid Retrieval with Confidence Gating
 * For each query:
   1. Run query normalization (if non-English, produce `english_search_query` via fast LLM translation call while keeping `original_query`).
   2. Retrieve top-20 via `BM25Okapi` (lexical match — critical for drug names like *ORS*, *amoxicillin*, *zinc*, *oxytocin*, and exact medical terms).
-  3. Retrieve top-20 via dense cosine similarity (`text-embedding-3-small`).
+  3. Retrieve top-20 via dense cosine similarity (local `BAAI/bge-small-en-v1.5`).
   4. Fuse rankings via Reciprocal Rank Fusion: `score(d) = 1 / (60 + rank_bm25(d)) + 1 / (60 + rank_dense(d))`.
   5. Return top-6 chunks plus raw max dense similarity and BM25 score for telemetry and gating.
 
@@ -332,7 +348,7 @@ This is a first-class engineering deliverable, not an afterthought.
   7. **Operational Metrics:** Latency (`p50`, `p95` total and per-stage) and average USD cost per query + projected cost per 1,000 CHW queries.
 * **CLI Execution:**
   * `python -m evals.run_evals --dataset evals/datasets/clinical_eval_v1.jsonl --output evals/reports/latest_report.json`
-  * Supports `--mock` mode for fast CI smoke validation and `--live` mode for full OpenAI API benchmark generation.
+  * Supports `--mock` mode for fast CI smoke validation and `--live` mode for full benchmark generation against the configured inference API.
   * Exits non-zero if `emergency_escalation_recall < 1.0` or `citation_validity_rate < 1.0` (safety regression gate).
 
 ### FR-7: Frontend Application (`frontend/`)
@@ -359,7 +375,7 @@ This is a first-class engineering deliverable, not an afterthought.
 | **Privacy** | Data minimization | No raw audio saved; PII redacted before LLM calls and DB write; no third-party analytics trackers |
 | **Security** | Input validation & abuse prevention | Max audio 10 MB / 60s; max text 1,000 chars; IP rate limiting (e.g., 30 req/min); strict CORS |
 | **Accessibility** | WCAG 2.1 AA compliance | Full keyboard navigation, ARIA live regions for triage alerts, `prefers-reduced-motion`, Lighthouse Accessibility >= 95 |
-| **Resilience** | Graceful degradation | Exponential backoff on OpenAI 429/5xx; clear error banners; instant fallback from voice to text |
+| **Resilience** | Graceful degradation | Exponential backoff on inference API 429/5xx (Groq free-tier limits); clear error banners; instant fallback from voice to text |
 | **Maintainability** | Code quality & testability | `ruff`, `mypy`, `pytest` (>= 85% coverage on core services), strict TypeScript, zero `any` |
 
 ---
@@ -371,7 +387,7 @@ This is a first-class engineering deliverable, not an afterthought.
 | `GET /api/v1/health` | Service readiness & corpus stats | — | `{ status, corpus_chunks, asr_providers, version }` |
 | `POST /api/v1/query/text` | Run text clinical query | `{ query, language_hint?, session_id? }` | `{ query_id, original_query, normalized_query, guidance: ClinicalGuidancePayload, telemetry }` |
 | `POST /api/v1/query/voice` | Run voice clinical query | `multipart/form-data` (`audio`, `language_hint?`, `asr_provider?`) | Same as text + `transcription: TranscriptionResult` |
-| `POST /api/v1/tts` | Synthesize guidance audio | `{ text, language }` | `audio/wav` binary stream, or a clear "audio unavailable" error (Hausa for now, or if the transcript does not match) |
+| `POST /api/v1/tts` | Synthesize guidance audio | `{ text, language }` | `audio/wav` binary stream, or a clear "audio unavailable" error if the voice model is not loaded |
 | `GET /api/v1/guidelines` | List loaded WHO source docs | — | `[{ doc_slug, title, version, chunk_count }]` |
 | `GET /api/v1/guidelines/{chunk_id}` | Fetch verified source passage | Path param `chunk_id` | `{ chunk_id, doc_title, section, page, text, source_url }` |
 | `POST /api/v1/feedback` | Submit CHW/clinician HITL rating | `{ query_id, helpful: bool, issue_type?, comment? }` | `{ feedback_id, recorded: true }` |
@@ -388,7 +404,7 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
 * **Deliverables:**
   * Initialize `backend/` (`pyproject.toml` with FastAPI, Pydantic v2, `pydantic-settings`, OpenAI SDK, `rank-bm25`, `numpy`, `pypdf`, `sqlalchemy`, `slowapi`, `pytest`, `pytest-asyncio`, `httpx`, `ruff`, `mypy`).
   * Initialize `frontend/` (Next.js App Router, strict TypeScript, Tailwind CSS, Zod, Lucide icons, Vitest).
-  * Create `.env.example` documenting `OPENAI_API_KEY`, the `OPENAI_*_MODEL` names, `OPENAI_REASONING_EFFORT`, `ASR_PROVIDER`, `MMS_ASR_ENDPOINT_URL`, `MIN_RETRIEVAL_SCORE`, `MIN_LEXICAL_COVERAGE`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`.
+  * Create `.env.example` documenting `INFERENCE_API_KEY`, `INFERENCE_BASE_URL`, `GENERATION_MODEL`, `ASR_MODEL`, `REASONING_EFFORT`, `EMBEDDING_MODEL`, `MODEL_CACHE_DIR`, `ASR_PROVIDER`, `MMS_ASR_ENDPOINT_URL`, `MIN_RETRIEVAL_SCORE`, `MIN_LEXICAL_COVERAGE`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`.
   * Create `backend/app/config.py` and `.github/workflows/ci.yml` (runs backend lint/typecheck/tests + frontend lint/typecheck/tests/build).
   * Add settings tests, because `pytest` fails when there are no tests.
 * **Verification Gate:**
@@ -416,7 +432,7 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
     * `detect_red_flags(text: str) -> list[str]` (bilingual English + Hausa danger-sign ruleset)
   * Implement `backend/app/services/generator.py`:
     * Language detection + clinical English query normalization for Hausa inputs.
-    * OpenAI Structured Outputs call (`client.beta.chat.completions.parse` or `responses.parse`) using the configured generation model (`gpt-6-luna`), strict system prompt, and clean injectable client for deterministic unit tests.
+    * Structured Outputs call (`client.chat.completions.parse` through the OpenAI SDK) using the configured generation model (`openai/gpt-oss-120b` on Groq), strict system prompt, and clean injectable client for deterministic unit tests.
   * Implement `backend/app/services/verifier.py`:
     * Validates all `chunk_id`s against retrieved set.
     * Checks quote grounding overlap and always returns the exact source text.
@@ -430,10 +446,10 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
 ### Phase 3: Pluggable Voice Layer (ASR + TTS) & End-to-End Pipeline
 * **Goal:** Add voice transcription, pluggable `MMS-1B + KenLM` adapter, TTS playback, and unified pipeline orchestrator with latency/cost tracking.
 * **Deliverables:**
-  * Implement `backend/app/services/asr/` (`base.py`, `openai_asr.py`, `mms_kenlm.py`, `mock_asr.py`).
-  * Implement `backend/app/services/tts.py` (`gpt-realtime-2.1-mini` via the Realtime API, truncating/formatting concise spoken summaries for CHWs, checking the transcript against the requested text, and returning `audio/wav`). Hausa reports "audio unavailable" until a voice is approved.
+  * Implement `backend/app/services/asr/` (`base.py`, `whisper_asr.py`, `mms_kenlm.py`, `mock_asr.py`).
+  * Implement `backend/app/services/tts.py` (local MMS-TTS voices `facebook/mms-tts-hau` and `facebook/mms-tts-eng`, truncating/formatting concise spoken summaries for CHWs, and returning `audio/wav`). Audio is generated in memory and never written to disk. Hausa audio carries an "unreviewed voice" notice, and the app credits Meta (CC BY-NC 4.0).
   * Implement `backend/app/services/pipeline.py` orchestrating ASR -> Safety -> Retrieval -> Generation -> Verification -> Telemetry (exact stage `ms` + token/audio USD cost calculator).
-  * Write integration tests in `backend/tests/test_pipeline.py` verifying all 4 core flows (happy path, Hausa path, emergency escalation, out-of-scope refusal) with mocked OpenAI clients.
+  * Write integration tests in `backend/tests/test_pipeline.py` verifying all 4 core flows (happy path, Hausa path, emergency escalation, out-of-scope refusal) with mocked inference clients and voice models.
 * **Verification Gate:**
   * `cd backend && pytest tests/test_pipeline.py -v`
 
@@ -458,7 +474,7 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
   * Add `evals/README.md` documenting dataset construction, rubric calibration, and known limitations.
 * **Verification Gate:**
   * `cd backend && python -m evals.run_evals --mock --output ../evals/reports/mock_report.json` (must exit 0).
-  * Once `OPENAI_API_KEY` is configured by the user: run `--live`, inspect any missed safety or refusal cases, tune prompts/retrieval thresholds, and commit verified `evals/reports/latest_report.json`.
+  * Once `INFERENCE_API_KEY` is configured by the user: run `--live`, inspect any missed safety or refusal cases, tune prompts/retrieval thresholds, and commit verified `evals/reports/latest_report.json`.
 
 ### Phase 6: Accessible Next.js Frontend & `/evals` Dashboard
 * **Goal:** Build a crisp, mobile-first, accessible CHW interface and reviewer-facing evaluation dashboard.
@@ -480,7 +496,7 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
 ### Phase 7: Deployment, Documentation & Final Audit
 * **Goal:** Ship live demo, finalize technical README, and verify Lighthouse/safety checklists.
 * **Deliverables:**
-  * Finalize `backend/Dockerfile` (built from the repo root so it can include `data/` and `evals/reports/`) and deployment manifests (`render.yaml` or `fly.toml`) + Vercel frontend config.
+  * Finalize `backend/Dockerfile` (built from the repo root so it can include `data/` and `evals/reports/`) and deployment config for Azure Container Apps (image pushed to GitHub Container Registry, model files baked into the image, scale to zero) + Vercel frontend config.
   * Write comprehensive `README.md` with:
     * Mission & architecture summary (including how `MMS-1B + KenLM` Hausa ASR integrates).
     * Live demo link + `/evals` benchmark table pasted verbatim from `latest_report.json`.
