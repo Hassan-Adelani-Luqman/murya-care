@@ -11,7 +11,9 @@
 set -euo pipefail
 
 RESOURCE_GROUP="${RESOURCE_GROUP:-muryacare-rg}"
-LOCATION="${LOCATION:-westeurope}"
+# Azure for Students only allows a few regions (see "Allowed resource deployment regions" in
+# az policy assignment list). South Africa North is the closest allowed region to Nigeria.
+LOCATION="${LOCATION:-southafricanorth}"
 ENVIRONMENT="${ENVIRONMENT:-muryacare-env}"
 APP_NAME="${APP_NAME:-muryacare-api}"
 IMAGE="${IMAGE:?Set IMAGE, e.g. ghcr.io/<github-user>/murya-care-api:latest}"
@@ -38,9 +40,16 @@ else
   echo "Creating resource group, environment and app in $LOCATION"
   az provider register --namespace Microsoft.App --wait
   az provider register --namespace Microsoft.OperationalInsights --wait
-  az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --only-show-errors >/dev/null
-  az containerapp env create --name "$ENVIRONMENT" --resource-group "$RESOURCE_GROUP" \
-    --location "$LOCATION" --only-show-errors >/dev/null
+  # Reuse the group if it exists: its own region only holds metadata, and the resources below
+  # go to $LOCATION either way.
+  if ! az group show --name "$RESOURCE_GROUP" >/dev/null 2>&1; then
+    az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --only-show-errors >/dev/null
+  fi
+  if ! az containerapp env show --name "$ENVIRONMENT" --resource-group "$RESOURCE_GROUP" \
+    >/dev/null 2>&1; then
+    az containerapp env create --name "$ENVIRONMENT" --resource-group "$RESOURCE_GROUP" \
+      --location "$LOCATION" --only-show-errors >/dev/null
+  fi
 
   registry_args=()
   if [ -n "${GHCR_USERNAME:-}" ]; then

@@ -32,11 +32,18 @@ deploy/azure/deploy.sh
 
 The script asks for the Groq key without echoing it and stores it as a Container Apps secret.
 For a private image, also set `GHCR_USERNAME=<github-user>`; it then asks for a GitHub token
-with `read:packages`. Defaults: resource group `muryacare-rg`, region `westeurope`, 2 vCPU and
-4 GiB, 0 to 1 replicas. Override them with the variables at the top of the script.
+with `read:packages`. Defaults: resource group `muryacare-rg`, region `southafricanorth`, 2 vCPU
+and 4 GiB, 0 to 1 replicas. Override them with the variables at the top of the script.
+
+Azure for Students only allows a few regions; `westeurope`, for example, is refused with
+`RequestDisallowedByAzure`. To see yours:
+
+```bash
+az policy assignment list --query "[].parameters.listOfAllowedLocations.value" -o tsv
+```
 
 The script prints the API address, for example
-`https://muryacare-api.<hash>.westeurope.azurecontainerapps.io`. Check
+`https://muryacare-api.<hash>.southafricanorth.azurecontainerapps.io`. Check
 `/api/v1/health`: it should say `"status": "ok"` with 26 corpus chunks.
 
 Why these settings:
