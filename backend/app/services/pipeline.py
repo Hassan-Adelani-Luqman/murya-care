@@ -334,14 +334,18 @@ class ClinicalPipeline:
         )
 
 
-def create_pipeline(settings: Settings, index: CorpusIndex | None = None) -> ClinicalPipeline:
+def create_pipeline(
+    settings: Settings, index: CorpusIndex | None = None, *, max_retries: int = 3
+) -> ClinicalPipeline:
     """Build the pipeline from settings: the index on disk, the local model, the remote API."""
     if settings.inference_api_key is None:
         raise RuntimeError("Set INFERENCE_API_KEY in .env (see .env.example)")
     client = OpenAI(
         api_key=settings.inference_api_key.get_secret_value(),
         base_url=str(settings.inference_base_url),
-        max_retries=3,  # the SDK backs off exponentially on 429 and 5xx
+        # The SDK backs off exponentially on 429 and 5xx. The eval runner turns this off and
+        # waits itself, so waiting is not counted as latency.
+        max_retries=max_retries,
         timeout=60.0,
     )
     retriever = HybridRetriever(

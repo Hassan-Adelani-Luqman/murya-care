@@ -126,6 +126,9 @@ class VerificationResult:
     events: list[VerificationEvent] = field(default_factory=list)
     draft_citation_count: int = 0
     verified_citation_count: int = 0
+    draft_triage: TriageLevel | None = None
+    """What the model said before any override, for evaluating the model on its own."""
+    draft_escalation: bool | None = None
 
 
 # --- Quotes ---
@@ -485,4 +488,6 @@ def verify(
         events=events,
         draft_citation_count=len(draft.citations),
         verified_citation_count=len(citations),
+        draft_triage=draft.triage_level,
+        draft_escalation=draft.escalation_required,
     )
