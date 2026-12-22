@@ -8,14 +8,21 @@ users until ``verifier.verify`` has checked them.
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Generic, Literal, TypeVar
 
 from openai import BadRequestError, OpenAI, OpenAIError, omit
 from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError, create_model
 
 from app.config import ReasoningEffort
-from app.schemas.clinical import GuidanceDraft, NormalizedQuery, ResponseLanguage
+from app.schemas.clinical import (
+    DraftCitation,
+    DraftClaim,
+    GuidanceDraft,
+    NormalizedQuery,
+    ResponseLanguage,
+)
 from app.schemas.corpus import Chunk
 from app.services.text import normalize
 
@@ -91,9 +98,11 @@ DRAFT_INSTRUCTIONS = """\
 You help community health workers look up WHO guidance. This is a demo, not for patient care.
 
 Rules:
-1. Use ONLY the numbered passages below. Never use outside medical knowledge.
+1. Use ONLY the passages below. Never use outside medical knowledge.
 2. Every statement in summary, action_steps and danger_signs_to_watch must list the chunk_ids
-   that support it. Write each number as digits, exactly as the passage gives it.
+   that support it. A chunk_id is the full id of a passage, such as who_chw_2011_p072_c001,
+   never a number. Every chunk_id a statement lists must also have an entry in citations.
+   Write each number as digits, exactly as the passage gives it.
 3. Never give a dose, duration, age band or medicine that the passages do not state.
 4. Each citation quote must be copied word for word, in English, from that passage.
 5. If the passages do not answer the question, set status to REFUSED_INSUFFICIENT_EVIDENCE and
@@ -116,10 +125,41 @@ _LANGUAGE_NAMES: dict[ResponseLanguage, str] = {"en": "English", "ha": "Hausa"}
 
 
 def format_passages(chunks: Sequence[Chunk]) -> str:
+    # Passages are labelled only by chunk_id: numbered lists led the model to cite "1" or "2".
     return "\n\n".join(
-        f"[{number}] chunk_id: {chunk.chunk_id}\nSource: {chunk.doc_title}, "
-        f"{chunk.section}, page {chunk.page or 'unknown'}\n{chunk.text}"
-        for number, chunk in enumerate(chunks, start=1)
+        f'<passage chunk_id="{chunk.chunk_id}">\nSource: {chunk.doc_title}, '
+        f"{chunk.section}, page {chunk.page or 'unknown'}\n{chunk.text}\n</passage>"
+        for chunk in chunks
+    )
+
+
+def draft_schema(chunk_ids: Sequence[str]) -> type[GuidanceDraft]:
+    """``GuidanceDraft`` with every chunk_id limited to the retrieved passages.
+
+    Strict Structured Outputs then make an invented or mangled id impossible. The verifier still
+    checks ids, because a provider might ignore the schema.
+    """
+    if not chunk_ids:
+        return GuidanceDraft
+    unique = list(dict.fromkeys(chunk_ids))
+    # An Enum always becomes a JSON "enum"; a one-value Literal would become "const".
+    chunk_id = Enum("ChunkId", {f"c{n}": value for n, value in enumerate(unique)}, type=str)  # type: ignore[misc]
+    claim = create_model(
+        "DraftClaim",
+        __base__=DraftClaim,
+        chunk_ids=(
+            list[chunk_id],
+            Field(description=DraftClaim.model_fields["chunk_ids"].description),
+        ),
+    )
+    citation = create_model("DraftCitation", __base__=DraftCitation, chunk_id=(chunk_id, ...))
+    return create_model(
+        "GuidanceDraft",
+        __base__=GuidanceDraft,
+        summary=(claim, ...),
+        action_steps=(list[claim], ...),
+        danger_signs_to_watch=(list[claim], ...),
+        citations=(list[citation], ...),
     )
 
 
@@ -160,7 +200,7 @@ class GuidanceGenerator:
         """Ask the model for a structured answer that cites the given passages."""
         instructions = DRAFT_INSTRUCTIONS.format(language_name=_LANGUAGE_NAMES[language])
         passages = format_passages(chunks) if chunks else "(no passages were found)"
-        return self._parse(
+        result = self._parse(
             [
                 {"role": "system", "content": instructions},
                 {
@@ -169,8 +209,11 @@ class GuidanceGenerator:
                     f"<question>\n{question}\n</question>",
                 },
             ],
-            GuidanceDraft,
+            draft_schema([chunk.chunk_id for chunk in chunks]),
         )
+        # Back to the plain model, with chunk ids as strings.
+        value = GuidanceDraft.model_validate(result.value.model_dump(mode="json"))
+        return Completion(value, result.input_tokens, result.output_tokens)
 
     def _parse(
         self, messages: list[ChatCompletionMessageParam], schema: type[Parsed]

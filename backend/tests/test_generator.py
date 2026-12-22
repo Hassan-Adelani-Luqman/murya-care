@@ -22,6 +22,7 @@ from app.services.generator import (
     GenerationError,
     GuidanceGenerator,
     detect_language,
+    draft_schema,
     response_language,
 )
 
@@ -118,6 +119,24 @@ def test_schemas_are_valid_for_structured_outputs(schema: type[Any]) -> None:
         assert f'"{keyword}"' not in text
 
 
+def test_draft_schema_only_allows_retrieved_chunk_ids() -> None:
+    schema = draft_schema(["doc_p001_c001", "doc_p002_c001", "doc_p001_c001"])
+    strict = json.dumps(to_strict_json_schema(schema))
+    assert '"enum": ["doc_p001_c001", "doc_p002_c001"]' in strict
+    assert '"const"' not in strict
+    valid = DRAFT.model_dump(mode="json")
+    valid["summary"]["chunk_ids"] = ["doc_p002_c001"]
+    assert schema.model_validate(valid).summary.chunk_ids[0] == "doc_p002_c001"
+    for bad_id in ("doc_p003_c001", "1", "doc_c001"):
+        invalid = {**valid, "citations": [{"chunk_id": bad_id, "quote": "q"}]}
+        with pytest.raises(ValidationError):
+            schema.model_validate(invalid)
+
+
+def test_draft_schema_without_passages_is_the_plain_schema() -> None:
+    assert draft_schema([]) is GuidanceDraft
+
+
 # --- Drafting ---
 
 
@@ -129,13 +148,16 @@ def test_draft_sends_passages_and_question(corpus: dict[str, Chunk]) -> None:
     assert (result.value, result.input_tokens, result.output_tokens) == (DRAFT, 120, 30)
     call = fake.calls[0]
     assert call["model"] == "gpt-test"
-    assert call["response_format"] is GuidanceDraft
+    assert call["response_format"].__name__ == "GuidanceDraft"
+    assert issubclass(call["response_format"], GuidanceDraft)
+    assert type(result.value) is GuidanceDraft
     assert call["temperature"] == 0.0
     assert call["reasoning_effort"] is omit
     assert call["max_completion_tokens"] == 3000
     system, user = call["messages"]
     assert "Hausa" in system["content"]
-    assert f"chunk_id: {chunk.chunk_id}" in user["content"]
+    assert f'<passage chunk_id="{chunk.chunk_id}">' in user["content"]
+    assert "[1]" not in user["content"]
     assert "page 70" in user["content"]
     assert "<question>\nHow much zinc?\n</question>" in user["content"]
 
