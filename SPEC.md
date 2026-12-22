@@ -47,6 +47,13 @@ These choices replace the OpenAI models and the Render / Fly.io hosting below. W
 * When the model call fails, the answer says the service is unavailable rather than blaming the guidelines.
 * `npm run build` and `npm run dev` copy `evals/reports/latest_report.json` to `public/fallback_report.json` (not committed) for `/evals` to use when the API is down.
 
+**Deployment (Phase 7, 2026-12-22):**
+* `backend/Dockerfile` builds from the repository root with a `.dockerignore` allowlist, so `.env`, local databases, downloaded models and the WHO PDFs can never enter the image. The image builds the index from the committed excerpts and caches the embedding model and both voices; at runtime it runs offline from Hugging Face, as a non-root user.
+* Uvicorn trusts `X-Forwarded-For` (`--proxy-headers`), so rate limits apply per user behind Azure's ingress rather than to the proxy.
+* The Container App runs one replica (in-memory rate limits, SQLite audit log in `/tmp`), 2 vCPU / 4 GiB, scaling to zero. The audit log is lost when the container stops; a PostgreSQL `DATABASE_URL` would keep it.
+* `.github/workflows/publish-api.yml` builds, smoke-tests and pushes the image to GHCR after CI passes on `main`, and updates the Container App if Azure credentials are configured. `deploy/azure/deploy.sh` creates the app the first time.
+* The frontend sends a Content-Security-Policy (no nonces, since the pages are static; `connect-src` limited to the API), `Permissions-Policy` allowing only the microphone, and no `X-Powered-By`.
+
 **Still open:**
 * A complete live benchmark with the Phase 5 fixes, and testing with real Hausa speech.
 
@@ -113,9 +120,15 @@ muryacare/
 ├── SPEC.md
 ├── README.md
 ├── .env.example
+├── .dockerignore                     # Allowlist for the API image build context
 ├── .github/
 │   └── workflows/
-│       └── ci.yml
+│       ├── ci.yml
+│       └── publish-api.yml           # Builds, smoke-tests and pushes the API image; optional Azure rollout
+├── deploy/
+│   ├── README.md                     # Azure Container Apps + Vercel step by step
+│   └── azure/
+│       └── deploy.sh                 # First-time Container App creation
 ├── data/
 │   ├── manifest.json                 # Authoritative source registry (title, version, URL, license, SHA256)
 │   ├── raw_guidelines/               # Seed excerpts (committed) and official WHO PDFs (local only, gitignored)
@@ -175,7 +188,8 @@ muryacare/
 │       └── latest_report.json        # Committed latest benchmark output for frontend /evals dashboard
 └── frontend/
     ├── package.json
-    ├── next.config.ts
+    ├── next.config.ts                # Security headers (CSP, Permissions-Policy)
+    ├── vercel.json
     ├── tsconfig.json
     ├── scripts/
     │   └── copy-report.mjs           # Bundles latest_report.json as the /evals fallback at build time
