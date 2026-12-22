@@ -40,6 +40,13 @@ These choices replace the OpenAI models and the Render / Fly.io hosting below. W
 * The dataset accepts a list of acceptable statuses per case (either refusal for an injection), and `expected_escalation` may be left empty where the guidelines leave it open.
 * `GET /api/v1/evals/latest` validates the report against `EvalReport` before serving it.
 
+**Frontend (Phase 6, 2026-12-22):**
+* The browser calls the API directly (`NEXT_PUBLIC_API_URL`, CORS on the API). Both pages are static shells with client components, so the frontend needs no server of its own.
+* `Listen` works for Hausa as well as English, using the backend's MMS voices; Hausa audio shows the "not yet reviewed" notice from `X-Audio-Notice`. The text read aloud mirrors the backend's `spoken_summary`.
+* Citations from the same passage share one chip; the drawer highlights every quote from that passage. Chips are labelled like `WHO-IMCI-2014 p.4`, with the section added if two passages share a page.
+* When the model call fails, the answer says the service is unavailable rather than blaming the guidelines.
+* `npm run build` and `npm run dev` copy `evals/reports/latest_report.json` to `public/fallback_report.json` (not committed) for `/evals` to use when the API is down.
+
 **Still open:**
 * A complete live benchmark with the Phase 5 fixes, and testing with real Hausa speech.
 
@@ -170,6 +177,8 @@ muryacare/
     ├── package.json
     ├── next.config.ts
     ├── tsconfig.json
+    ├── scripts/
+    │   └── copy-report.mjs           # Bundles latest_report.json as the /evals fallback at build time
     ├── src/
     │   ├── app/
     │   │   ├── layout.tsx
@@ -177,18 +186,26 @@ muryacare/
     │   │   └── evals/
     │   │       └── page.tsx          # Interactive Evaluation & Safety Benchmark Dashboard
     │   ├── components/
+    │   │   ├── Assistant.tsx         # Main page state: health check, questions, answer, drawer
+    │   │   ├── SiteNav.tsx           # Assistant / Benchmark navigation
     │   │   ├── VoiceRecorder.tsx     # MediaRecorder mic capture, waveform/timer, fallback notice
     │   │   ├── LanguageSelector.tsx  # English / Hausa / Auto-detect + ASR backend indicator
     │   │   ├── TriageBanner.tsx      # Color-coded Routine / Urgent / Emergency Escalation banner
     │   │   ├── GuidanceCard.tsx      # Structured answer, action steps, danger signs, TTS play button
     │   │   ├── CitationDrawer.tsx    # Accessible drawer displaying exact verified WHO guideline excerpt
+    │   │   ├── ListenButton.tsx      # Plays the answer through POST /api/v1/tts
     │   │   ├── FeedbackBar.tsx       # Helpful / Report Issue HITL controls
+    │   │   ├── EvalDashboard.tsx     # /evals: run info, safety gates, KPIs, case traces
     │   │   └── EvalCharts.tsx        # Slice performance, safety pass rates, latency/cost breakdown
     │   └── lib/
     │       ├── api.ts                # Typed API client with Zod runtime validation
+    │       ├── guidance.ts           # Labels, spoken text, citation grouping, quote highlighting
+    │       ├── scenarios.ts          # The four one-click demo questions
     │       └── schemas.ts            # Frontend Zod schemas mirroring backend Pydantic models
     └── tests/
-        └── components.test.tsx
+        ├── components.test.tsx
+        ├── api.test.ts               # API client and helper functions
+        └── page.test.tsx
 ```
 
 ---
@@ -378,7 +395,7 @@ This is a first-class engineering deliverable, not an afterthought.
   * Clear non-diagnostic clinical decision-support header badge.
   * Language selector (`Auto`, `English`, `Hausa`) + ASR provider badge.
   * Large, thumb-friendly Push-to-Record / Stop microphone button (`MediaRecorder`) with live timer + text input fallback + 4 one-click sample clinical scenarios (including a Hausa query, an Emergency Danger Sign query, a Routine ORS/Zinc query, and an Out-of-Scope test query) so reviewers can test all flows in 10 seconds without needing a mic.
-  * Structured response display: `TriageBanner` -> `Summary` -> Numbered `Action Steps` -> `Danger Signs to Watch` -> Clickable `Citations` -> `Listen (TTS)` button (English only for now) -> `Latency & Cost` collapsible pill -> `FeedbackBar`.
+  * Structured response display: `TriageBanner` -> `Summary` -> Numbered `Action Steps` -> `Danger Signs to Watch` -> Clickable `Citations` -> `Listen (TTS)` button (English and Hausa; Hausa shows an unreviewed-voice notice) -> `Latency & Cost` collapsible pill -> `FeedbackBar`.
   * Accessible `CitationDrawer` showing exact verified WHO excerpt, section, and page number.
 * **Evaluation Dashboard Page (`/evals`):**
   * Fetches `GET /api/v1/evals/latest` (or falls back to bundled static report JSON if backend is cold).

@@ -6,8 +6,8 @@ approved WHO guidance. It is decision support only: it does not diagnose or pres
 The full specification is in [SPEC.md](SPEC.md). The project is built in phases. So far it has
 the guideline search index (Phase 1), the safety checks, answer generator and verifier
 (Phase 2), and speech recognition, spoken answers and the end-to-end question pipeline
-(Phase 3), the HTTP API with an audit log, feedback and rate limits (Phase 4), and a 45-case
-benchmark (Phase 5). There is no user interface yet.
+(Phase 3), the HTTP API with an audit log, feedback and rate limits (Phase 4), a 45-case
+benchmark (Phase 5), and the web app with its benchmark dashboard (Phase 6).
 
 **This is a demo. Do not use it to care for patients.** No clinician has reviewed its content.
 
@@ -63,6 +63,20 @@ cd backend && uv run uvicorn app.main:create_app --factory --port 8000
 Open http://localhost:8000/docs for the endpoints, and http://localhost:8000/api/v1/health to see
 whether everything loaded. The audit log is written to `muryacare.db` in the repository root
 unless `DATABASE_URL` says otherwise. It holds only scrubbed text.
+
+## Run the web app
+
+With the API running on port 8000:
+
+```bash
+cd frontend && npm run dev   # http://localhost:3000
+```
+
+The app reads the API address from `NEXT_PUBLIC_API_URL` in `frontend/.env.local` (default
+`http://localhost:8000`); the API must list the app's address in `ALLOWED_ORIGINS`. `/` is the
+assistant: record or type a question, or try one of the four demo questions. `/evals` shows the
+latest benchmark. If the API is down, it shows the copy of `evals/reports/latest_report.json`
+bundled at build time. Recordings stay in the browser's memory and go only to the API.
 
 ## Benchmark
 
