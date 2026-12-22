@@ -6,8 +6,8 @@ approved WHO guidance. It is decision support only: it does not diagnose or pres
 The full specification is in [SPEC.md](SPEC.md). The project is built in phases. So far it has
 the guideline search index (Phase 1), the safety checks, answer generator and verifier
 (Phase 2), and speech recognition, spoken answers and the end-to-end question pipeline
-(Phase 3), and the HTTP API with an audit log, feedback and rate limits (Phase 4). There is no
-user interface yet.
+(Phase 3), the HTTP API with an audit log, feedback and rate limits (Phase 4), and a 45-case
+benchmark (Phase 5). There is no user interface yet.
 
 **This is a demo. Do not use it to care for patients.** No clinician has reviewed its content.
 
@@ -63,6 +63,15 @@ cd backend && uv run uvicorn app.main:create_app --factory --port 8000
 Open http://localhost:8000/docs for the endpoints, and http://localhost:8000/api/v1/health to see
 whether everything loaded. The audit log is written to `muryacare.db` in the repository root
 unless `DATABASE_URL` says otherwise. It holds only scrubbed text.
+
+## Benchmark
+
+```bash
+cd backend && uv run python -m evals.run_evals --mock   # offline
+cd backend && uv run python -m evals.run_evals --live --resume   # real models, resumable
+```
+
+See [evals/README.md](evals/README.md) for the dataset, metrics, judge and calibration notes.
 
 ## Guideline index
 

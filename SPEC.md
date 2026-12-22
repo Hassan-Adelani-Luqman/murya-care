@@ -34,8 +34,14 @@ These choices replace the OpenAI models and the Render / Fly.io hosting below. W
 * Rate limits are per IP: `RATE_LIMIT_PER_MINUTE` (default 30) for routes that run the model or a voice, four times that for read-only routes. Counts are kept in memory, which suits one container.
 * If the audit write fails, the answer is still returned.
 
+**Evaluation (Phase 5, 2026-12-22):**
+* Groq's free tier allows, per model, 100 requests and 200,000 tokens a day, and 8,000 tokens a minute. A full live benchmark needs about two days, so `evals/run_evals.py` saves after each case, answers every case before judging, waits out per-minute limits outside the timed stages, and stops at a daily limit for `--resume`.
+* The judge is `openai/gpt-oss-120b` at `reasoning_effort=high` (no stronger model is free on Groq). It sees the question, the answer's statements and the full cited passages.
+* The dataset accepts a list of acceptable statuses per case (either refusal for an injection), and `expected_escalation` may be left empty where the guidelines leave it open.
+* `GET /api/v1/evals/latest` validates the report against `EvalReport` before serving it.
+
 **Still open:**
-* Groq's free-tier limits in practice, and testing with real Hausa speech.
+* A complete live benchmark with the Phase 5 fixes, and testing with real Hausa speech.
 
 ## Revision Notes (2026-12-20)
 

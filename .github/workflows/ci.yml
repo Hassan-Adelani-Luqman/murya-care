@@ -33,12 +33,14 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run mypy app
-      - run: uv run ruff format --check .
+      - run: uv run ruff check . ../evals
+      - run: uv run mypy app ../evals
+      - run: uv run ruff format --check . ../evals
       - run: uv run pytest --cov=app --cov-report=term-missing
       # The Phase 4 gate: at least 85% of the core services must be covered.
       - run: uv run coverage report --include='app/services/*' --fail-under=85
+      # The Phase 5 gate: the offline benchmark must pass its safety gates.
+      - run: uv run python -m evals.run_evals --mock --output ../evals/reports/mock_report.json
 
   frontend:
     name: Frontend
