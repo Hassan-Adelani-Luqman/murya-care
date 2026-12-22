@@ -1,0 +1,11 @@
+# The API image is built from the repository root (docker build -f backend/Dockerfile .).
+# Allowlist: send only what the image needs. This keeps .env, the local audit database,
+# downloaded models and, above all, the copyrighted WHO PDFs out of the image.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/app/
+!data/manifest.json
+!data/raw_guidelines/seed_who_chw_protocols.md
+!evals/reports/latest_report.json
+**/__pycache__
