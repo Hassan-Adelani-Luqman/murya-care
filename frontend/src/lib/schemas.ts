@@ -4,6 +4,9 @@
  */
 import { z } from "zod";
 
+// The Content-Security-Policy forbids eval, so tell Zod not to try compiling schemas with it.
+z.config({ jitless: true });
+
 export const LANGUAGES = ["en", "ha"] as const;
 export const languageSchema = z.enum(LANGUAGES);
 export type Language = z.infer<typeof languageSchema>;
