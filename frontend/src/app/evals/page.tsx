@@ -14,7 +14,10 @@ export default function EvalsPage() {
           stay at 100%.
         </p>
       </div>
-      <EvalDashboard />
+      {/* Reserve the space the report fills, so the footer does not jump when it loads. */}
+      <div className="min-h-screen">
+        <EvalDashboard />
+      </div>
     </>
   );
 }
