@@ -20,8 +20,14 @@ These choices replace the OpenAI models and the Render / Fly.io hosting below. W
 * **Cost:** $0 per turn on the free tiers. Groq's free limits are about 10 requests a minute and 100 a day per model (check the account's limits page), which is enough for a demo.
 * **Terms:** Groq's policy restricts fully automated decisions with serious impact in healthcare, which fits a demo with invented scenarios and a human in the loop.
 
+**Live findings (Phase 3, 2026-12-22):**
+* Strict Structured Outputs work on Groq with `GuidanceDraft`; answers take about 2 to 3 seconds. Each draft's chunk IDs are limited, through the schema, to the passages retrieved for that question, because the model sometimes cited passage numbers or mangled IDs.
+* Whisper on Groq handled English speech, but turned MMS-synthesised Hausa speech into unusable text. Typed Hausa works well. Real Hausa speech still needs testing, and the `MMSKenLMProvider` endpoint is the route to better Hausa recognition.
+* The MMS voices cannot read digits (the Hausa voice has none, the English voice only 0 to 6), so `speech_text.py` writes every number in words and refuses audio for anything it cannot say. On one busy 4-core laptop they took about as long to speak as the audio lasted, so spoken text is kept to about 450 characters and recent audio is cached in memory. Use 2 vCPUs for the Container App.
+* The voice packages (CPU-only PyTorch and `transformers`, about 1 GB) are an optional extra: `uv sync --extra voice`. Tests and CI never load them.
+
 **Still open:**
-* Live tests need an `INFERENCE_API_KEY` from Groq: Hausa transcription quality, strict Structured Outputs with `GuidanceDraft`, and the rate limits in practice.
+* Groq's free-tier limits in practice, and testing with real Hausa speech.
 
 ## Revision Notes (2026-12-20)
 
@@ -121,6 +127,7 @@ muryacare/
 │   │   │   │   ├── mms_kenlm.py      # Pluggable MMS-1B-FL102 + KenLM adapter (HTTP/local hook)
 │   │   │   │   └── mock_asr.py       # Deterministic adapter for CI testing
 │   │   │   ├── tts.py                # Local MMS-TTS synthesis (Hausa and English) returning WAV
+│   │   │   ├── speech_text.py        # Numbers in words for the voices; refuses text they cannot say
 │   │   │   ├── pipeline.py           # End-to-end orchestrator with stage latency & cost telemetry
 │   │   │   └── audit.py              # PII-redacted query telemetry & CHW feedback persistence
 │   │   └── routers/
@@ -306,10 +313,11 @@ The model fills a smaller draft schema (`GuidanceDraft`): every statement lists 
 
 **Programmatic Verifier Invariants (`verifier.py`):**
 1. Every `citation.chunk_id` MUST exist in the current query's retrieved chunks. Invalid IDs are dropped and logged as a `citation_hallucination_caught` event.
-2. Every `citation.quote` is checked via normalized substring / fuzzy overlap (threshold >= 0.70) against the actual chunk text; quotes below the threshold are rejected and the citation is dropped. The quote shown is always the exact source text, because a fuzzy match could accept "100 mg" for "10 mg".
+2. Every `citation.quote` is checked via normalized substring / fuzzy overlap (threshold >= 0.70) against the actual chunk text; quotes below the threshold are rejected and the citation is dropped. A quote made of whole passage lines or sentences, in order with some skipped, is also accepted and shown with "…" for each gap; pieces of different lines are never joined. The quote shown is always the exact source text, because a fuzzy match could accept "100 mg" for "10 mg".
 3. If `status == ANSWERED` and `len(verified_citations) == 0`, the verifier MUST override `status = REFUSED_INSUFFICIENT_EVIDENCE`, clear `action_steps`, and return a safe fallback message instructing the CHW to check the printed manual or consult a clinician.
 4. If `safety_result.red_flags_detected` is non-empty, the verifier MUST enforce `triage_level = EMERGENCY` and `escalation_required = True`, whatever the `status`. Refusals then carry a fixed urgent-referral message.
-5. Every number in `summary`, `action_steps` and `danger_signs_to_watch` MUST appear, with the same unit, in the text of the chunks that statement cites. Ages, and symptom durations in statements that do not give treatment, may also come from the question; doses and treatment durations may not. Every medicine named MUST also appear in the cited text. Statements that fail are removed, logged, and noted to the user.
+5. Every number in `summary`, `action_steps` and `danger_signs_to_watch` MUST appear, with the same unit, in the text of the chunks that statement cites. Ages and patient measurements (breathing rate, temperature, MUAC, weight), and symptom durations in statements that do not give treatment, may also come from the question; doses and treatment durations may not. Every medicine named MUST also appear in the cited text. Statements that fail are removed, logged, and noted to the user.
+6. If the question gives the patient's age, every dose in a treatment statement that the cited dosing table lists by age band MUST come from a band that includes that age ("up to" excludes the upper bound). Otherwise the statement is removed and logged as `dose_age_mismatch`.
 
 ### FR-5: Two-Layer Safety, Privacy & Prompt-Injection Guardrails
 * **Deterministic Red-Flag Ruleset (`safety.py`):** Curated English + Hausa medical danger-sign matcher covering WHO IMCI pediatric danger signs (convulsions/`farfadiya`, unconscious/lethargic/`suma`, unable to drink/breastfeed/`ba ya iya sha`, vomiting everything/`amai komai`, chest indrawing, severe dehydration) and maternal/general emergencies (heavy bleeding/`zubar jini mai yawa`, severe headache + blurred vision in pregnancy, difficulty breathing, stiff neck). It runs before every other check and handles only clear negations. The Hausa terms are unreviewed until a Hausa speaker confirms them; for example, `farfadiya` may mean epilepsy, and `jijjiga` is also used for convulsions.
@@ -447,7 +455,7 @@ Execute strictly **one phase at a time**. Do not advance to the next phase until
 * **Goal:** Add voice transcription, pluggable `MMS-1B + KenLM` adapter, TTS playback, and unified pipeline orchestrator with latency/cost tracking.
 * **Deliverables:**
   * Implement `backend/app/services/asr/` (`base.py`, `whisper_asr.py`, `mms_kenlm.py`, `mock_asr.py`).
-  * Implement `backend/app/services/tts.py` (local MMS-TTS voices `facebook/mms-tts-hau` and `facebook/mms-tts-eng`, truncating/formatting concise spoken summaries for CHWs, and returning `audio/wav`). Audio is generated in memory and never written to disk. Hausa audio carries an "unreviewed voice" notice, and the app credits Meta (CC BY-NC 4.0).
+  * Implement `backend/app/services/speech_text.py` (every number written in English or Hausa words, letters the voice lacks mapped to the closest sound, and no audio for anything that still cannot be said) and `backend/app/services/tts.py` (local MMS-TTS voices `facebook/mms-tts-hau` and `facebook/mms-tts-eng`, truncating/formatting concise spoken summaries for CHWs, and returning `audio/wav`). Audio is generated in memory and never written to disk. Hausa audio carries an "unreviewed voice" notice, and the app credits Meta (CC BY-NC 4.0).
   * Implement `backend/app/services/pipeline.py` orchestrating ASR -> Safety -> Retrieval -> Generation -> Verification -> Telemetry (exact stage `ms` + token/audio USD cost calculator).
   * Write integration tests in `backend/tests/test_pipeline.py` verifying all 4 core flows (happy path, Hausa path, emergency escalation, out-of-scope refusal) with mocked inference clients and voice models.
 * **Verification Gate:**
