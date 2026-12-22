@@ -11,12 +11,14 @@ Nothing the model writes reaches the user unless it passes these checks:
    whatever the model said and whatever the status.
 """
 
+import itertools
 import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from enum import StrEnum
+from fractions import Fraction
 
 from app.schemas.clinical import (
     Citation,
@@ -29,7 +31,7 @@ from app.schemas.clinical import (
 )
 from app.schemas.corpus import Chunk
 from app.services.messages import Message, danger_signs_sentence, text
-from app.services.quantities import extract_quantities, is_supported
+from app.services.quantities import Quantity, extract_quantities, is_supported
 from app.services.text import normalize
 
 QUOTE_MATCH_THRESHOLD = 0.70
@@ -105,6 +107,7 @@ class EventKind(StrEnum):
     CLAIM_WITHOUT_VERIFIED_CITATION = "claim_without_verified_citation"
     UNSUPPORTED_NUMBER = "unsupported_number"
     UNSUPPORTED_MEDICINE = "unsupported_medicine"
+    DOSE_AGE_MISMATCH = "dose_age_mismatch"
     DOWNGRADED_NO_EVIDENCE = "downgraded_no_evidence"
     EMERGENCY_OVERRIDE = "emergency_override"
     INCONSISTENT_TRIAGE = "inconsistent_triage"
@@ -162,6 +165,54 @@ def _segments(source: str) -> list[str]:
     return [" ".join(units[i : i + n]) for n in (1, 2, 3) for i in range(len(units) - n + 1)]
 
 
+def _units(source: str) -> list[str]:
+    """The passage's lines, split into sentences: the smallest pieces a quote may skip between."""
+    return [
+        unit.strip()
+        for line in source.splitlines()
+        for unit in re.split(r"(?<=[.!?])\s+", line)
+        if unit.strip()
+    ]
+
+
+_GAP = re.compile(r"(?:\s|\.\.\.|\u2026)+")
+
+
+def _ground_in_units(folded_quote: str, source: str) -> str | None:
+    """Match a quote that is whole passage lines or sentences, in order, with some skipped.
+
+    Models often drop a table row from a quote. Only whole units count, so pieces of different
+    rows can never be joined into a new statement. Skipped units are shown as an ellipsis.
+    """
+    units = _units(source)
+    folded = [_normalized_with_positions(unit)[0] for unit in units]
+    position, next_unit, matched = 0, 0, []
+    while True:
+        gap = _GAP.match(folded_quote, position)
+        if gap:
+            position = gap.end()
+        if position >= len(folded_quote):
+            break
+        for index in range(next_unit, len(units)):
+            for candidate in (folded[index], folded[index].removeprefix("- ")):
+                if candidate and folded_quote.startswith(candidate, position):
+                    break
+            else:
+                continue
+            matched.append(index)
+            position += len(candidate)
+            next_unit = index + 1
+            break
+        else:
+            return None
+    if len(matched) < 2:
+        return None
+    text = units[matched[0]]
+    for previous, index in itertools.pairwise(matched):
+        text += (" " if index == previous + 1 else " \u2026 ") + units[index]
+    return _shorten(text)
+
+
 def ground_quote(quote: str, source: str) -> str | None:
     """Return the passage text the quote refers to, or ``None`` if it is not in the passage.
 
@@ -175,6 +226,9 @@ def ground_quote(quote: str, source: str) -> str | None:
         if start >= 0:
             end = positions[start + len(candidate) - 1] + 1
             return _shorten(source[positions[start] : end])
+    pieced = _ground_in_units(folded_quote, source)
+    if pieced is not None:
+        return pieced
 
     quote_words = re.findall(r"\w+", normalize(quote))
     if not quote_words:
@@ -201,18 +255,73 @@ def _medicines(value: str) -> set[str]:
     return {name for name, pattern in _MEDICINES.items() if pattern.search(folded)}
 
 
+# Facts about the patient that a statement may repeat from the question, even one that gives
+# treatment: age, breathing rate, temperature, arm circumference (MUAC) and weight.
+_PATIENT_FACT_UNITS = frozenset({"month", "breath", "celsius", "mm", "kg"})
+
+# Units of an amount given to the patient. Durations and ages are checked separately.
+_DOSE_UNITS = frozenset("tablet ml mg cup packet spoon drop suppository".split())
+
+
+@dataclass(frozen=True)
+class _AgeBand:
+    """One line of a dosing table, such as "Age 2 months up to 6 months - ½ tablet"."""
+
+    from_months: Fraction
+    to_months: Fraction
+    doses: set[Quantity]
+
+    def contains(self, age_months: Fraction) -> bool:
+        return self.from_months <= age_months < self.to_months  # "up to" excludes the end
+
+
+def _age_bands(cited_text: str) -> list[_AgeBand]:
+    bands = []
+    for line in cited_text.splitlines():
+        found = extract_quantities(line)
+        months = sorted(q.value for q in found if q.unit == "month")
+        if len(months) >= 2 and "up to" in normalize(line):
+            doses = {q for q in found if q.unit in _DOSE_UNITS}
+            bands.append(_AgeBand(months[0], months[-1], doses))
+    return bands
+
+
+def _dose_age_problems(
+    doses: list[Quantity], cited_text: str, ages: set[Fraction]
+) -> list[VerificationEvent]:
+    """Doses that the cited table gives only for other ages than the patient's.
+
+    A dose that appears in no age band (an ORS volume for every age, say) is not checked here.
+    """
+    if not ages:
+        return []
+    bands = _age_bands(cited_text)
+    events = []
+    for dose in doses:
+        matching = [band for band in bands if is_supported(dose, band.doses)]
+        if matching and not any(band.contains(age) for band in matching for age in ages):
+            events.append(VerificationEvent(EventKind.DOSE_AGE_MISMATCH, f"{dose.raw}"))
+    return events
+
+
 def _problems(statement: str, cited_text: str, question: str) -> list[VerificationEvent]:
     """Numbers and medicines in ``statement`` that the cited text does not support."""
     events = []
     cited = extract_quantities(cited_text)
     asked = extract_quantities(question)
     is_treatment = bool(_TREATMENT.search(normalize(statement)))
-    for quantity in extract_quantities(statement):
+    stated = extract_quantities(statement)
+    if is_treatment:
+        # Any age the question gives, in months. "4 month old" and "2 years" both count.
+        ages = {q.value for q in asked if q.unit == "month"}
+        doses = [q for q in stated if q.unit in _DOSE_UNITS and is_supported(q, cited)]
+        events.extend(_dose_age_problems(doses, cited_text, ages))
+    for quantity in stated:
         if is_supported(quantity, cited):
             continue
         from_question = is_supported(quantity, asked)
-        if from_question and (quantity.unit == "month" or not is_treatment):
-            continue  # An age, or how long a symptom has lasted.
+        if from_question and (quantity.unit in _PATIENT_FACT_UNITS or not is_treatment):
+            continue  # The patient's age or measurements, or how long a symptom has lasted.
         events.append(VerificationEvent(EventKind.UNSUPPORTED_NUMBER, f"{quantity.raw}"))
     for medicine in sorted(_medicines(statement) - _medicines(cited_text)):
         events.append(VerificationEvent(EventKind.UNSUPPORTED_MEDICINE, medicine))

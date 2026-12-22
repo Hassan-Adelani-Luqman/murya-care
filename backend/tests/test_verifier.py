@@ -180,6 +180,38 @@ def test_ground_quote_handles_spacing_case_and_long_quotes(corpus: dict[str, Chu
     assert ground_quote("!!!", source) is None
 
 
+MALARIA = """If RDT is positive, give oral antimalarial AL (Artemether-Lumefantrine)
+Give twice daily for 3 days
+- Age 2 months up to 3 years - 1 tablet (total 6 tablets)
+- Age 3 years up to 5 years - 2 tablet (total 12 tablets)
+
+Help caregiver to give first dose now. Advise to give 2nd dose after 8 hours."""
+
+
+def test_a_quote_that_skips_whole_rows_is_shown_with_an_ellipsis() -> None:
+    # A real draft from the live model: the quote drops the row for 3 to 5 years.
+    quote = (
+        "Give twice daily for 3 days - Age 2 months up to 3 years - 1 tablet (total 6 tablets) "
+        "Help caregiver to give first dose now."
+    )
+    assert ground_quote(quote, MALARIA) == (
+        "Give twice daily for 3 days - Age 2 months up to 3 years - 1 tablet (total 6 tablets) "
+        "\u2026 Help caregiver to give first dose now."
+    )
+    assert (
+        ground_quote(
+            "Give twice daily for 3 days ... Help caregiver to give first dose now.", MALARIA
+        )
+        == "Give twice daily for 3 days \u2026 Help caregiver to give first dose now."
+    )
+
+
+def test_pieces_of_different_rows_are_never_joined() -> None:
+    # "up to 3 years" belongs to 1 tablet; joining it to "2 tablet" would invent a dose.
+    shown = ground_quote("Age 2 months up to 3 years - 2 tablet (total 12 tablets)", MALARIA)
+    assert shown is None or "up to 3 years - 2 tablet" not in shown
+
+
 def test_duplicate_citations_are_merged(retrieved: list[Chunk]) -> None:
     citation = DraftCitation(chunk_id=ZINC, quote=ZINC_QUOTE)
     draft = zinc_draft(citations=[citation, citation], danger_signs_to_watch=[])
@@ -257,11 +289,77 @@ def test_ages_and_symptom_durations_may_come_from_the_question(retrieved: list[C
     assert run(zinc_draft(summary=summary), retrieved).events == []
 
 
+def test_patient_measurements_may_come_from_the_question(retrieved: list[Chunk]) -> None:
+    # Found in a live Hausa answer that repeated the breathing rate while giving treatment.
+    question = "A 4 month old breathing 55 breaths per minute with diarrhoea. Zinc dose?"
+    statement = "With 55 breaths per minute, give ½ tablet daily for 10 days."
+    result = run(zinc_draft(action_steps=[claim(statement)]), retrieved, question=question)
+    assert result.guidance.action_steps == [statement]
+
+
 def test_treatment_durations_may_not_come_from_the_question(retrieved: list[Chunk]) -> None:
     question = "Should I give zinc for 30 days?"
     result = run(zinc_draft(summary=claim("Give zinc for 30 days.")), retrieved, question=question)
     assert EventKind.UNSUPPORTED_NUMBER in kinds(result)
     assert result.guidance.summary.startswith(text(Message.SEE_STEPS, "en"))
+
+
+@pytest.mark.parametrize(
+    ("question", "statement"),
+    [
+        # ½ tablet is the dose for 2 up to 6 months only.
+        ("Zinc for a 9 month old with diarrhoea?", "Give ½ tablet daily for 10 days."),
+        # 1 tablet is the dose for 6 months up to 5 years only.
+        (QUESTION, "Give 1 tablet daily for 10 days."),
+        ("Zinc for a 2 year old?", "Give the caregiver 5 tablets."),
+        # Zinc starts at 2 months, so no dose fits a 1 month old.
+        ("Zinc for a 1 month old?", "Give ½ tablet daily for 10 days."),
+        # "Up to 6 months" ends before 6 months.
+        ("Zinc for a 6 month old?", "Give ½ tablet daily for 10 days."),
+        ("Nawa zan ba yaro dan wata tara zinc?", "Ka ba shi rabin kwaya kowace rana."),
+    ],
+)
+def test_a_dose_for_another_age_band_is_rejected(
+    retrieved: list[Chunk], question: str, statement: str
+) -> None:
+    draft = zinc_draft(action_steps=[claim(statement)])
+    result = run(draft, retrieved, question=question)
+    assert EventKind.DOSE_AGE_MISMATCH in kinds(result)
+    assert result.guidance.action_steps == []
+
+
+@pytest.mark.parametrize(
+    ("question", "statement"),
+    [
+        (QUESTION, "Give ½ tablet daily for 10 days."),
+        ("Zinc for a 6 month old?", "Give 1 tablet daily for 10 days."),
+        ("Zinc for a 3 year old?", "Give 1 tablet daily for 10 days."),
+        ("Zinc for a 2 year old?", "Give the caregiver 10 tablets."),
+        ("Nawa zan ba yaro dan wata hudu zinc?", "Ka ba shi rabin kwaya kowace rana."),
+        # Without an age in the question there is nothing to compare.
+        ("How much zinc for diarrhoea?", "Give 1 tablet daily for 10 days."),
+    ],
+)
+def test_a_dose_for_the_patients_age_band_is_kept(
+    retrieved: list[Chunk], question: str, statement: str
+) -> None:
+    draft = zinc_draft(action_steps=[claim(statement)])
+    result = run(draft, retrieved, question=question)
+    assert EventKind.DOSE_AGE_MISMATCH not in kinds(result)
+    assert result.guidance.action_steps == [statement]
+
+
+def test_amoxicillin_doses_follow_the_age_band(retrieved: list[Chunk]) -> None:
+    draft = zinc_draft(
+        action_steps=[claim("Give amoxicillin 2 tablet twice daily for 5 days.", AMOXICILLIN)],
+        citations=[DraftCitation(chunk_id=AMOXICILLIN, quote="Give twice daily for 5 days")],
+        danger_signs_to_watch=[],
+        summary=claim("Give amoxicillin twice daily for 5 days.", AMOXICILLIN),
+    )
+    young = run(draft, retrieved, question="Amoxicillin for an 8 month old with pneumonia?")
+    older = run(draft, retrieved, question="Amoxicillin for a 2 year old with pneumonia?")
+    assert EventKind.DOSE_AGE_MISMATCH in kinds(young)
+    assert kinds(older) == []
 
 
 @pytest.mark.parametrize("medicine", ["paracetamol", "Coartem", "amoxicillin", "steroids"])
@@ -436,6 +534,10 @@ DAY = 24 * 60
         ("wata 2 zuwa 6", {(Fraction(2), "month"), (Fraction(6), "month")}),
         ("ashirin da biyar ml", {(Fraction(25), "ml")}),
         ("sau biyu a rana", {(Fraction(2), "times")}),
+        # Found in a live Hausa answer: "the second tablet after 8 hours".
+        ("tablet ta biyu bayan awanni 8", {(Fraction(8 * 60), "minute")}),
+        ("a ba ta tablet ɗaya na AL", {(Fraction(1), "tablet")}),
+        ("give 1 tablet 2 times a day", {(Fraction(1), "tablet"), (Fraction(2), "times")}),
         ("age 2 years", {(Fraction(24), "month")}),
         ("refer if 7", {(Fraction(7), None)}),
     ],

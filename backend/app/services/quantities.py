@@ -55,6 +55,10 @@ _UNIT_FIRST = frozenset(
     digo""".split()
 )
 
+# Hausa also writes "tablet ɗaya" (one tablet). Only with a number word, so that English
+# "1 tablet 2 times a day" still reads 2 as times.
+_UNIT_FIRST_BEFORE_WORD = frozenset("tablet tablets packet packets cup cups".split())
+
 _WORDS: dict[str, Fraction] = {
     word: Fraction(value)
     for value, words in enumerate(
@@ -165,13 +169,15 @@ def _assign_units(tokens: list[str], numbers: list[_Number]) -> None:
         if number.unit:
             continue
         before = tokens[number.start - 1] if number.start > 0 else ""
-        if before in _UNIT_FIRST:
+        if before in _UNIT_FIRST or (number.from_word and before in _UNIT_FIRST_BEFORE_WORD):
             number.unit, number.factor = _UNITS[before]
             continue
         for j in range(number.end + 1, min(number.end + 4, len(tokens))):
             if j in starts:
                 break
             if tokens[j] in _UNITS:
+                if tokens[j] in _UNIT_FIRST and j + 1 in starts:
+                    break  # "biyu bayan awanni 8": awanni belongs to the 8, not the biyu
                 number.unit, number.factor = _UNITS[tokens[j]]
                 break
             if tokens[j] not in _SKIP and j > number.end + 2:
