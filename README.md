@@ -6,7 +6,8 @@ approved WHO guidance. It is decision support only: it does not diagnose or pres
 The full specification is in [SPEC.md](SPEC.md). The project is built in phases. So far it has
 the guideline search index (Phase 1), the safety checks, answer generator and verifier
 (Phase 2), and speech recognition, spoken answers and the end-to-end question pipeline
-(Phase 3). There is no API or user interface yet.
+(Phase 3), and the HTTP API with an audit log, feedback and rate limits (Phase 4). There is no
+user interface yet.
 
 **This is a demo. Do not use it to care for patients.** No clinician has reviewed its content.
 
@@ -45,11 +46,23 @@ The voices are Meta's MMS-TTS models, licensed CC BY-NC 4.0 (non-commercial use,
 ## Checks
 
 ```bash
-cd backend && uv run ruff check . && uv run mypy app && uv run pytest
+cd backend && uv run ruff check . && uv run mypy app && uv run pytest --cov=app
 cd frontend && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 Backend tests run offline and need no API key.
+
+## Run the API
+
+Build the guideline index first (below), then:
+
+```bash
+cd backend && uv run uvicorn app.main:create_app --factory --port 8000
+```
+
+Open http://localhost:8000/docs for the endpoints, and http://localhost:8000/api/v1/health to see
+whether everything loaded. The audit log is written to `muryacare.db` in the repository root
+unless `DATABASE_URL` says otherwise. It holds only scrubbed text.
 
 ## Guideline index
 

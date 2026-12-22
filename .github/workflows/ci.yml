@@ -35,7 +35,10 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run mypy app
-      - run: uv run pytest
+      - run: uv run ruff format --check .
+      - run: uv run pytest --cov=app --cov-report=term-missing
+      # The Phase 4 gate: at least 85% of the core services must be covered.
+      - run: uv run coverage report --include='app/services/*' --fail-under=85
 
   frontend:
     name: Frontend

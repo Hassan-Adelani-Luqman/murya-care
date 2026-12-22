@@ -26,6 +26,14 @@ These choices replace the OpenAI models and the Render / Fly.io hosting below. W
 * The MMS voices cannot read digits (the Hausa voice has none, the English voice only 0 to 6), so `speech_text.py` writes every number in words and refuses audio for anything it cannot say. On one busy 4-core laptop they took about as long to speak as the audio lasted, so spoken text is kept to about 450 characters and recent audio is cached in memory. Use 2 vCPUs for the Container App.
 * The voice packages (CPU-only PyTorch and `transformers`, about 1 GB) are an optional extra: `uv sync --extra voice`. Tests and CI never load them.
 
+**API details (Phase 4, 2026-12-22):**
+* Run with `uvicorn app.main:create_app --factory`. If the index, the key or the voices cannot be loaded, the app still starts and `GET /api/v1/health` reports `status: "degraded"` with a `problems` list.
+* Errors use one shape, `{"error": {"code", "message"}}`. Validation errors name the fields but never echo what was sent, since it may hold personal details.
+* Bodies need a `Content-Length` header: JSON bodies are capped at 64 KB, voice uploads at 10 MB plus 64 KB of form overhead. Recordings are parsed in memory; Starlette would otherwise write uploads over 1 MB to a temporary file.
+* `POST /api/v1/tts` adds `X-Audio-Attribution` and, for Hausa, `X-Audio-Notice` headers. `POST /api/v1/feedback` returns 201. Passages also return `doc_slug` and `clinically_reviewed`.
+* Rate limits are per IP: `RATE_LIMIT_PER_MINUTE` (default 30) for routes that run the model or a voice, four times that for read-only routes. Counts are kept in memory, which suits one container.
+* If the audit write fails, the answer is still returned.
+
 **Still open:**
 * Groq's free-tier limits in practice, and testing with real Hausa speech.
 
