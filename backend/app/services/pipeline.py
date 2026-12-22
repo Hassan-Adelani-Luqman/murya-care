@@ -334,7 +334,7 @@ class ClinicalPipeline:
         )
 
 
-def create_pipeline(settings: Settings) -> ClinicalPipeline:
+def create_pipeline(settings: Settings, index: CorpusIndex | None = None) -> ClinicalPipeline:
     """Build the pipeline from settings: the index on disk, the local model, the remote API."""
     if settings.inference_api_key is None:
         raise RuntimeError("Set INFERENCE_API_KEY in .env (see .env.example)")
@@ -345,7 +345,7 @@ def create_pipeline(settings: Settings) -> ClinicalPipeline:
         timeout=60.0,
     )
     retriever = HybridRetriever(
-        CorpusIndex.load(PROCESSED_DIR),
+        index or CorpusIndex.load(PROCESSED_DIR),
         load_local_embedder(settings.embedding_model, settings.model_cache_dir),
         min_dense_score=settings.min_retrieval_score,
         min_lexical_coverage=settings.min_lexical_coverage,

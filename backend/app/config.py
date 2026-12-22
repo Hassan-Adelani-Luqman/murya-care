@@ -61,6 +61,10 @@ class Settings(BaseSettings):
 
     database_url: str = f"sqlite:///{REPO_ROOT / 'muryacare.db'}"
 
+    # Requests per minute from one IP address to each endpoint that runs the model or a voice.
+    # Read-only endpoints allow four times as many.
+    rate_limit_per_minute: int = Field(default=30, ge=1)
+
     # NoDecode: the value is a comma-separated string, not JSON.
     allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
 

@@ -4,136 +4,36 @@ The four core flows from the spec: an English answer, a Hausa answer, an emergen
 out-of-scope refusal. Plus the voice path, early refusals and failure handling.
 """
 
-from itertools import count
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
-import httpx2 as httpx
 import pytest
-from openai import APIConnectionError, OpenAI
+from fakes import (
+    DANGER,
+    REQUEST,
+    ZINC,
+    ZINC_DRAFT,
+    ZINC_QUOTE,
+    FakeCompletions,
+    draft,
+    make_pipeline,
+)
+from openai import APIConnectionError
 
-from app.config import ASRProviderName
-from app.schemas.clinical import (
-    DraftCitation,
-    DraftClaim,
-    GuidanceDraft,
-    NormalizedQuery,
-    ResponseStatus,
-    TriageLevel,
-)
+from app.schemas.clinical import NormalizedQuery, ResponseStatus, TriageLevel
 from app.schemas.corpus import Chunk
-from app.services.asr.base import (
-    ASRError,
-    ASRProvider,
-    ASRUnavailableError,
-    TranscriptionResult,
-)
+from app.services.asr.base import ASRError, ASRUnavailableError, TranscriptionResult
 from app.services.asr.mms_kenlm import MMSKenLMProvider
 from app.services.asr.mock_asr import MockASRProvider
-from app.services.embeddings import HashEmbedder
-from app.services.generator import GuidanceGenerator
 from app.services.messages import Message, text
-from app.services.pipeline import (
-    ClinicalPipeline,
-    InvalidQuestionError,
-    PipelineResult,
-    Prices,
-)
-from app.services.retrieval import CorpusIndex, HybridRetriever
+from app.services.pipeline import InvalidQuestionError, PipelineResult
+from app.services.retrieval import CorpusIndex
 from app.services.verifier import EventKind
-
-ZINC = "who_chw_2011_p072_c001"
-DANGER = "who_chw_2011_p041_c001"
-ZINC_QUOTE = "Give zinc supplement. Give 1 dose daily for 10 days:"
-REQUEST = httpx.Request("POST", "https://api.example.org/v1/chat/completions")
-PRICES = Prices(
-    usd_per_million_input_tokens=1.0, usd_per_million_output_tokens=2.0, asr_usd_per_hour=3.6
-)
-
-
-def reply(parsed: object) -> Any:
-    message = SimpleNamespace(parsed=parsed, refusal=None)
-    usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=200)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
-
-
-class FakeCompletions:
-    """Plays back scripted model replies and records what the model was sent."""
-
-    def __init__(self, *outcomes: object) -> None:
-        self.outcomes = list(outcomes)
-        self.calls: list[dict[str, Any]] = []
-
-    def parse(self, **kwargs: Any) -> Any:
-        self.calls.append(kwargs)
-        outcome = self.outcomes.pop(0)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return reply(outcome)
-
-    def sent_text(self) -> str:
-        return "\n".join(m["content"] for call in self.calls for m in call["messages"])
-
-
-def draft(
-    summary: str,
-    steps: list[str],
-    chunk_id: str,
-    quote: str,
-    *,
-    triage: TriageLevel = TriageLevel.ROUTINE,
-    status: ResponseStatus = ResponseStatus.ANSWERED,
-) -> GuidanceDraft:
-    return GuidanceDraft(
-        status=status,
-        triage_level=triage,
-        summary=DraftClaim(text=summary, chunk_ids=[chunk_id]),
-        action_steps=[DraftClaim(text=step, chunk_ids=[chunk_id]) for step in steps],
-        danger_signs_to_watch=[],
-        escalation_required=triage is TriageLevel.EMERGENCY,
-        escalation_reason=None,
-        citations=[DraftCitation(chunk_id=chunk_id, quote=quote)],
-        refusal_reason=None,
-    )
-
-
-ZINC_DRAFT = draft(
-    "A 4 month old needs zinc once a day for 10 days.",
-    ["Give ½ tablet daily for 10 days."],
-    ZINC,
-    ZINC_QUOTE,
-)
 
 
 @pytest.fixture(scope="module")
 def index(index_dir: Path) -> CorpusIndex:
     return CorpusIndex.load(index_dir)
-
-
-def make_pipeline(
-    index: CorpusIndex,
-    fake: FakeCompletions,
-    *,
-    min_dense_score: float = 0.32,
-    mms_kenlm: ASRProvider | None = None,
-) -> ClinicalPipeline:
-    client = cast(OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=fake)))
-    ticks = count()
-    providers: dict[ASRProviderName, ASRProvider] = {"mock": MockASRProvider()}
-    if mms_kenlm is not None:
-        providers["mms_kenlm"] = mms_kenlm
-    return ClinicalPipeline(
-        # The hash embedder's own calibrated threshold, as in test_retrieval.py.
-        retriever=HybridRetriever(
-            index, HashEmbedder(), min_dense_score=min_dense_score, min_lexical_coverage=0.3
-        ),
-        generator=GuidanceGenerator(client, "model-x", reasoning_effort="low"),
-        asr_providers=providers,
-        default_asr="mock",
-        prices=PRICES,
-        clock=lambda: next(ticks) / 1000,  # each reading is 1 ms later
-    )
 
 
 def event_kinds(result: PipelineResult) -> list[EventKind]:
@@ -375,3 +275,33 @@ def test_silence_is_an_error_not_an_answer(index: CorpusIndex) -> None:
 def test_the_health_check_lists_recognisers(index: CorpusIndex) -> None:
     pipeline = make_pipeline(index, FakeCompletions(), mms_kenlm=MMSKenLMProvider(None))
     assert pipeline.asr_status() == {"mock": True, "mms_kenlm": False}
+
+
+# --- Building from settings ---
+
+
+def test_create_pipeline_wires_the_configured_services(
+    monkeypatch: pytest.MonkeyPatch, index: CorpusIndex
+) -> None:
+    from app.config import Settings
+    from app.services import pipeline as pipeline_module
+    from app.services.embeddings import HashEmbedder
+
+    monkeypatch.setattr(pipeline_module, "load_local_embedder", lambda *_: HashEmbedder())
+    monkeypatch.setenv("INFERENCE_API_KEY", "test-key")
+    # The Hausa recogniser is asked for but not configured, so Whisper becomes the default.
+    monkeypatch.setenv("ASR_PROVIDER", "mms_kenlm")
+    built = pipeline_module.create_pipeline(Settings(), index)
+    assert built.asr_status() == {"whisper": True, "mms_kenlm": False}
+    assert built._default_asr == "whisper"
+
+    monkeypatch.setenv("ASR_PROVIDER", "mock")
+    assert "mock" in pipeline_module.create_pipeline(Settings(), index).asr_status()
+
+
+def test_create_pipeline_needs_a_key(index: CorpusIndex) -> None:
+    from app.config import Settings
+    from app.services.pipeline import create_pipeline
+
+    with pytest.raises(RuntimeError, match="INFERENCE_API_KEY"):
+        create_pipeline(Settings(), index)

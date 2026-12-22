@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "pypdf>=7.4",
+    "python-multipart>=0.0.37",
     "rank-bm25>=0.2.2",
     "slowapi>=0.1.10",
     "sqlalchemy>=2.1",
@@ -39,6 +40,7 @@ dev = [
     "mypy>=2.5",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17",
 ]
 
@@ -83,3 +85,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--strict-markers --strict-config"
 filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["app"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
