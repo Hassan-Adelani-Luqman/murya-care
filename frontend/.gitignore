@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# generated from evals/reports/latest_report.json by scripts/copy-report.mjs
+/public/fallback_report.json
