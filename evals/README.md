@@ -136,6 +136,27 @@ an answer.
 
 The judge reads Hausa less reliably than English, so Hausa scores need a person's check.
 
+**Changes after this run (2026-12-23).** Hausa answers are now drafted in English and checked
+there; only the statements that pass are translated, and each translation must keep its
+English statement's numbers, medicines and glossary symptom words, or it is removed. Applied to
+eval_022 and eval_015, that check flags "zazzaɓi" (fever) where the English said diarrhoea, and
+"hawan jini" and "kumburin ƙirji" where the English named neither. The drafting rules now also
+forbid advice the passages do not give and keep their conditions. The scores above predate
+these changes. In mock runs, the stand-in "translation" only swaps in the glossary's Hausa
+words, so the mock judge's word-overlap score drops for translated answers.
+
+A live spot check of four cases after the changes (not a benchmark run):
+
+* eval_015 gave the right amoxicillin dose in Hausa with no invented danger signs. One earlier
+  try was refused because the translation wrote "shekaru 2 watanni", which can read as 2 years;
+  the check removed it, and the translation rules now keep each number next to its own unit.
+* eval_022 passed the check, but "very sweet drinks" became "strong-smelling" (*ƙamshi*), a
+  mistranslation no number, medicine or glossary check can see.
+* eval_031 and eval_032 no longer advise water or breastfeeds on the way, and eval_031 no
+  longer lists the fever as a danger sign. eval_032's summary still calls it one.
+* Older issue: a Hausa breathing rate ("sau 55", 55 times) does not match "55 breaths", so
+  English summaries that repeat it are removed.
+
 ## Known limitations
 
 * **Latency under the free tier.** Groq allows 8,000 tokens a minute, so a benchmark run spends

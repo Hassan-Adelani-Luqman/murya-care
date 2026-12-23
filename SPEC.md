@@ -54,8 +54,13 @@ These choices replace the OpenAI models and the Render / Fly.io hosting below. W
 * `.github/workflows/publish-api.yml` builds, smoke-tests and pushes the image to GHCR after CI passes on `main`, and updates the Container App if Azure credentials are configured. `deploy/azure/deploy.sh` creates the app the first time.
 * The frontend sends a Content-Security-Policy (no nonces, since the pages are static; `connect-src` limited to the API), `Permissions-Policy` allowing only the microphone, and no `X-Powered-By`.
 
+**Benchmark fixes (2026-12-23):** The first complete benchmark (`74bbd758dea8`) passed both safety gates, but a hand review of its low faithfulness scores found wording the verifier does not check: Hausa answers that mistranslated (ORS and zinc for "fever" instead of diarrhoea; invented danger signs) and emergency answers that added advice the passages do not give. So:
+* Answers are always drafted in English, the language of the passages, and checked there. For Hausa, only the statements that passed are translated, in a second call. Each translation must keep its English statement's numbers, medicines and the symptom words in `app/services/glossary.py`, both ways, or it is removed like any other failing statement. If the translation call fails, the answer fails closed; the English draft is never shown instead. Hausa questions now take three model calls (search query, draft, translation). This replaces "output in the user's language" in FR-4.
+* The drafting rules forbid advice, first aid or reassurance the passages do not give, require conditions to be kept, allow a danger sign only if a passage names it, and limit emergencies to the referral steps the passages list.
+* The glossary check catches swapped or added symptoms from a fixed list, not every mistranslation. Its Hausa words have not been reviewed by a Hausa speaker.
+
 **Still open:**
-* A complete live benchmark with the Phase 5 fixes, and testing with real Hausa speech.
+* A live benchmark run with the 2026-12-23 fixes, and testing with real Hausa speech.
 
 ## Revision Notes (2026-12-20)
 

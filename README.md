@@ -16,7 +16,7 @@ clinician has reviewed its content, and no Hausa speaker has reviewed its Hausa 
 
 | Flow | What happens |
 |---|---|
-| Voice or text question | Speech is transcribed, personal details are removed, the WHO excerpts are searched, and the model drafts an answer from the six best passages only. A verifier then checks every citation, number and medicine against those passages before anything is shown. |
+| Voice or text question | Speech is transcribed, personal details are removed, the WHO excerpts are searched, and the model drafts an English answer from the six best passages only. A verifier then checks every citation, number and medicine against those passages before anything is shown. For a Hausa answer, only the statements that passed are translated, and each translation is checked against its English statement. |
 | Danger sign | Phrases such as "convulsion" or "not able to breastfeed", in English or Hausa, trigger an emergency referral whatever the model says. |
 | Out of scope | Questions outside child and maternal community care (cancer, surgery, animals, general knowledge) and prompt-injection attempts are refused without an answer being drafted. |
 | Sources and feedback | Each answer shows a chip per source passage (for example `WHO-CHW-2011 p.58`). Opening one shows the full passage with the quoted words highlighted. Workers can mark an answer helpful or report a problem. |
@@ -31,10 +31,12 @@ clinician has reviewed its content, and no Hausa speaker has reviewed its Hausa 
  │         source drawer    │                 │ 3. Hausa → English search query (LLM)         │
  │         listen, feedback │                 │ 4. Hybrid search: BM25 + bge-small, RRF,      │
  │ /evals  benchmark        │ ◀────────────── │    gated on retrieval confidence              │
- └──────────────────────────┘  Zod-checked    │ 5. Draft answer: gpt-oss-120b, strict JSON    │
+ └──────────────────────────┘  Zod-checked    │ 5. English draft: gpt-oss-120b, strict JSON   │
                                JSON / WAV     │ 6. Verifier: citations, quotes, numbers,      │
                                               │    medicines, dose vs age, red-flag override  │
-                                              │ 7. Optional speech: local MMS voices          │
+                                              │ 7. Hausa: translate what passed, then check   │
+                                              │    numbers, medicines, symptom words          │
+                                              │ 8. Optional speech: local MMS voices          │
                                               │ Audit log (SQLite, scrubbed text only)        │
                                               └───────────────────────────────────────────────┘
 ```
@@ -47,6 +49,11 @@ clinician has reviewed its content, and no Hausa speaker has reviewed its Hausa 
   passage; doses must come from the age band that fits the patient; medicines must be named in
   the source. Failing statements are removed and the worker is told. An answer left with no
   verified citation becomes a refusal.
+- **Hausa answers are translated after they are checked.** The model drafts in English, the
+  language of the passages, where the verifier is strongest. Only statements that pass are
+  translated, and each translation must keep its English statement's numbers, medicines and
+  symptom words ([backend/app/services/glossary.py](backend/app/services/glossary.py)), or it
+  is removed too.
 - **Safety is deterministic where it matters** ([backend/app/services/safety.py](backend/app/services/safety.py)).
   Red-flag phrases force `EMERGENCY` and a referral; this layer alone catches all eight
   emergency cases in the benchmark.
@@ -120,6 +127,10 @@ source does not give, and Hausa answers that mistranslate (one says ORS and zinc
 diarrhoea). No wrong dose, number or citation reached an answer. Details are in the calibration
 notes in [evals/README.md](evals/README.md).
 
+Since this run, Hausa answers are drafted in English and translated after they pass the
+verifier, with a check on each translation, and the drafting rules forbid advice the passages
+do not give. These figures predate those changes; the next live run will measure them.
+
 Costs are what a question would cost at Groq's paid list prices; the demo runs on the free
 tier. The "noisy" slice uses typed transcripts with speech-recognition errors, not audio. See
 [evals/README.md](evals/README.md) for the metrics, the judge rubric and its calibration.
@@ -133,7 +144,10 @@ tier. The "noisy" slice uses typed transcripts with speech-recognition errors, n
 - The verifier checks numbers, doses, medicines and sources, not every phrase. The benchmark
   found answers that add advice the source does not give (offer water on the way to hospital),
   drop a condition ("refer if a feeding programme exists"), or, in Hausa, mistranslate: one
-  Hausa answer said ORS and zinc treat fever, another invented danger signs.
+  Hausa answer said ORS and zinc treat fever, another invented danger signs. The drafting rules
+  now forbid the first two, but only the prompt enforces them. Hausa translations are checked
+  for numbers, medicines and a fixed list of symptom words, which catches both Hausa errors
+  above but not every mistranslation.
 - Hausa answers, fixed messages and the Hausa voice have not been checked by a Hausa speaker.
   Whisper transcribes Hausa speech poorly; the MMS + KenLM adapter is the intended fix.
 
