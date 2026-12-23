@@ -8,8 +8,9 @@ answer, and turns danger signs into an emergency referral.
 **This is a demo. Do not use it to care for patients.** It does not diagnose or prescribe, no
 clinician has reviewed its content, and no Hausa speaker has reviewed its Hausa text or voice.
 
-- **Live demo:** _not deployed yet: see [Deployment](#deployment)_
-- **Benchmark dashboard:** `/evals` on the demo site
+- **Live demo:** https://murya-care.vercel.app (the API scales to zero, so the first question
+  after a quiet spell can take a few extra seconds)
+- **Benchmark dashboard:** https://murya-care.vercel.app/evals
 - **Full specification:** [SPEC.md](SPEC.md)
 
 ## What it does
