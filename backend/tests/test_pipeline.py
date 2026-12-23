@@ -20,7 +20,12 @@ from fakes import (
 )
 from openai import APIConnectionError
 
-from app.schemas.clinical import NormalizedQuery, ResponseStatus, TriageLevel
+from app.schemas.clinical import (
+    NormalizedQuery,
+    ResponseStatus,
+    TranslatedStatements,
+    TriageLevel,
+)
 from app.schemas.corpus import Chunk
 from app.services.asr.base import ASRError, ASRUnavailableError, TranscriptionResult
 from app.services.asr.mms_kenlm import MMSKenLMProvider
@@ -63,27 +68,79 @@ def test_english_happy_path(index: CorpusIndex) -> None:
     assert result.search_query == "How much zinc do I give a 4 month old with diarrhoea?"
 
 
-def test_hausa_path_searches_in_english_and_answers_in_hausa(index: CorpusIndex) -> None:
-    hausa_draft = draft(
-        "Yaro dan wata huɗu yana bukatar zinc sau ɗaya a rana na kwanaki 10.",
-        ["A ba shi rabin kwaya kowace rana na kwanaki 10."],
-        ZINC,
-        ZINC_QUOTE,
+HAUSA_QUESTION = "Yaro dan wata hudu yana zawo kwana biyu. Nawa zan ba shi zinc?"
+HAUSA_SEARCH = NormalizedQuery(english_query="zinc dose for a 4 month old with diarrhoea")
+
+
+def test_hausa_path_drafts_in_english_and_translates_what_passed(index: CorpusIndex) -> None:
+    translation = TranslatedStatements(
+        translations=[
+            "Yaro ɗan wata 4 yana bukatar zinc sau 1 a rana na kwanaki 10.",
+            "A ba shi rabin kwaya kowace rana na kwanaki 10.",
+        ]
     )
-    fake = FakeCompletions(
-        NormalizedQuery(english_query="zinc dose for a 4 month old with diarrhoea"), hausa_draft
-    )
-    question = "Yaro dan wata hudu yana zawo kwana biyu. Nawa zan ba shi zinc?"
-    result = make_pipeline(index, fake).answer_text(question)
+    fake = FakeCompletions(HAUSA_SEARCH, ZINC_DRAFT, translation)
+    result = make_pipeline(index, fake).answer_text(HAUSA_QUESTION)
 
     assert result.detected_language == "ha"
     assert result.search_query == "zinc dose for a 4 month old with diarrhoea"
-    assert result.guidance.status is ResponseStatus.ANSWERED
-    assert result.guidance.response_language == "ha"
-    assert result.guidance.action_steps == ["A ba shi rabin kwaya kowace rana na kwanaki 10."]
-    assert result.guidance.clinical_disclaimer == text(Message.DISCLAIMER, "ha")
-    # The drafting call gets the original Hausa question, not the translation.
-    assert question in fake.calls[1]["messages"][1]["content"]
+    guidance = result.guidance
+    assert guidance.status is ResponseStatus.ANSWERED
+    assert guidance.response_language == "ha"
+    assert guidance.summary == translation.translations[0]
+    assert guidance.action_steps == [translation.translations[1]]
+    assert guidance.clinical_disclaimer == text(Message.DISCLAIMER, "ha")
+    assert event_kinds(result) == []
+    # The drafting call gets the original Hausa question, not the search query.
+    assert HAUSA_QUESTION in fake.calls[1]["messages"][1]["content"]
+    # Only the checked English statements are sent for translation.
+    assert fake.calls[2]["messages"][1]["content"] == (
+        f'<statement n="1">{ZINC_DRAFT.summary.text}</statement>\n'
+        f'<statement n="2">{ZINC_DRAFT.action_steps[0].text}</statement>'
+    )
+    assert (result.cost.input_tokens, result.cost.output_tokens) == (3000, 600)
+
+
+def test_a_mistranslated_hausa_statement_is_removed(index: CorpusIndex) -> None:
+    # The benchmark's eval_022 mistake: diarrhoea (zawo) translated as fever (zazzaɓi).
+    translation = TranslatedStatements(
+        translations=[
+            "Yaro ɗan wata 4 yana bukatar zinc don zazzaɓi sau 1 a rana na kwanaki 10.",
+            "A ba shi rabin kwaya kowace rana na kwanaki 10.",
+        ]
+    )
+    fake = FakeCompletions(HAUSA_SEARCH, ZINC_DRAFT, translation)
+    result = make_pipeline(index, fake).answer_text(HAUSA_QUESTION)
+
+    guidance = result.guidance
+    assert guidance.status is ResponseStatus.ANSWERED
+    assert "zazzaɓi" not in guidance.summary
+    assert guidance.summary == (
+        f"{text(Message.SEE_STEPS, 'ha')} {text(Message.STEPS_REMOVED, 'ha')}"
+    )
+    assert guidance.action_steps == [translation.translations[1]]
+    assert EventKind.TRANSLATION_MISMATCH in event_kinds(result)
+
+
+def test_a_failed_answer_translation_fails_closed(index: CorpusIndex) -> None:
+    fake = FakeCompletions(HAUSA_SEARCH, ZINC_DRAFT, APIConnectionError(request=REQUEST))
+    result = make_pipeline(index, fake).answer_text(HAUSA_QUESTION + " Ba ya iya shan nono.")
+
+    assert result.generation_error is not None
+    guidance = result.guidance
+    assert guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+    assert guidance.summary == text(Message.SERVICE_UNAVAILABLE, "ha")
+    assert guidance.action_steps == []  # the untranslated English never reaches the user
+    assert guidance.triage_level is TriageLevel.EMERGENCY
+
+
+def test_a_refused_hausa_draft_needs_no_translation(index: CorpusIndex) -> None:
+    refusal = draft("", [], ZINC, ZINC_QUOTE, status=ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE)
+    fake = FakeCompletions(HAUSA_SEARCH, refusal)
+    result = make_pipeline(index, fake).answer_text(HAUSA_QUESTION)
+
+    assert result.guidance.summary == text(Message.INSUFFICIENT_EVIDENCE, "ha")
+    assert len(fake.calls) == 2
 
 
 def test_emergency_overrides_a_routine_draft(index: CorpusIndex, corpus: dict[str, Chunk]) -> None:
@@ -186,7 +243,7 @@ def test_a_model_failure_fails_closed(index: CorpusIndex) -> None:
     assert result.guidance.triage_level is TriageLevel.EMERGENCY  # the danger sign still counts
 
 
-def test_a_failed_translation_fails_closed(index: CorpusIndex) -> None:
+def test_a_failed_query_translation_fails_closed(index: CorpusIndex) -> None:
     fake = FakeCompletions(APIConnectionError(request=REQUEST))
     result = make_pipeline(index, fake).answer_text("Nawa zan ba yaro dan wata hudu zinc?")
     assert result.guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
@@ -212,7 +269,11 @@ def test_unsupported_doses_are_removed_end_to_end(index: CorpusIndex) -> None:
 
 
 def test_timings_and_cost_are_reported(index: CorpusIndex) -> None:
-    fake = FakeCompletions(NormalizedQuery(english_query="zinc dose for a 4 month old"), ZINC_DRAFT)
+    fake = FakeCompletions(
+        NormalizedQuery(english_query="zinc dose for a 4 month old"),
+        ZINC_DRAFT,
+        TranslatedStatements(translations=["Zinc.", "Kwaya."]),
+    )
     result = make_pipeline(index, fake).answer_text("Nawa zan ba yaro dan wata hudu zinc?")
 
     timings = result.timings
@@ -221,8 +282,8 @@ def test_timings_and_cost_are_reported(index: CorpusIndex) -> None:
     assert timings.total_ms >= (
         timings.safety_ms + timings.retrieval_ms + timings.generation_ms + timings.verification_ms
     )
-    assert (result.cost.input_tokens, result.cost.output_tokens) == (2000, 400)
-    assert result.cost.usd == pytest.approx(2000 * 1e-6 + 400 * 2e-6)
+    assert (result.cost.input_tokens, result.cost.output_tokens) == (3000, 600)
+    assert result.cost.usd == pytest.approx(3000 * 1e-6 + 600 * 2e-6)
 
 
 # --- Voice ---
@@ -255,7 +316,10 @@ class UnreachableASR(MockASRProvider):
 
 
 def test_an_unreachable_recogniser_falls_back_to_the_default(index: CorpusIndex) -> None:
-    pipeline = make_pipeline(index, FakeCompletions(ZINC_DRAFT), mms_kenlm=UnreachableASR())
+    translation = TranslatedStatements(translations=["Zinc.", "Kwaya."])
+    pipeline = make_pipeline(
+        index, FakeCompletions(ZINC_DRAFT, translation), mms_kenlm=UnreachableASR()
+    )
     result = pipeline.answer_voice(
         b"How much zinc do I give a 4 month old?",
         filename="q.wav",

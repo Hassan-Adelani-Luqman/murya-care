@@ -18,9 +18,13 @@ from app.services.quantities import Quantity, extract_quantities
 from app.services.verifier import (
     EventKind,
     VerificationResult,
+    assemble,
     build_language_refusal,
     build_refusal,
+    check_draft,
+    check_translation,
     ground_quote,
+    localize,
     verify,
 )
 
@@ -470,6 +474,157 @@ def test_a_follow_up_reason_is_kept_only_if_supported(
     )
     guidance = run(draft, retrieved).guidance
     assert guidance.escalation_reason == (reason if kept else text(Message.URGENT_REFERRAL, "en"))
+
+
+# --- Translation: only checked statements are translated, and the translation is checked ---
+
+HAUSA_ZINC = {
+    "Give zinc once a day for 10 days.": "A ba da zinc sau 1 a rana na kwanaki 10.",
+    "For your 4 month old, give ½ tablet daily for 10 days.": (
+        "Ga ɗanka ɗan wata 4, a ba shi rabin kwaya kowace rana na kwanaki 10."
+    ),
+    "Give the caregiver 5 tablets.": "A ba mai kula da shi kwaya 5.",
+    "Diarrhoea for 14 days or more.": "Zawo na kwanaki 14 ko fiye.",
+}
+
+
+def translate(
+    retrieved: list[Chunk], swap: dict[str, str] | None = None, **changes: object
+) -> VerificationResult:
+    """Check zinc_draft, translate with HAUSA_ZINC (and any swaps), then assemble in Hausa."""
+    checked = check_draft(zinc_draft(**changes), retrieved, question=QUESTION)
+    table = HAUSA_ZINC | (swap or {})
+    localized = localize(checked, [table[s] for s in checked.statements()])
+    return assemble(localized, language="ha", red_flags=())
+
+
+def test_verify_is_check_then_assemble(retrieved: list[Chunk]) -> None:
+    checked = check_draft(zinc_draft(), retrieved, question=QUESTION)
+    assert assemble(checked, language="en", red_flags=()) == run(zinc_draft(), retrieved)
+
+
+def test_statements_come_in_a_fixed_order(retrieved: list[Chunk]) -> None:
+    checked = check_draft(zinc_draft(), retrieved, question=QUESTION)
+    assert checked.statements() == list(HAUSA_ZINC)
+
+
+def test_a_faithful_translation_passes(retrieved: list[Chunk]) -> None:
+    result = translate(retrieved)
+    guidance = result.guidance
+    assert result.events == []
+    assert guidance.response_language == "ha"
+    assert guidance.summary == "A ba da zinc sau 1 a rana na kwanaki 10."
+    assert guidance.action_steps == [HAUSA_ZINC[s] for s in list(HAUSA_ZINC)[1:3]]
+    assert guidance.danger_signs_to_watch == ["Zawo na kwanaki 14 ko fiye."]
+    assert guidance.citations[0].quote == ZINC_QUOTE  # quotes stay in English
+    assert guidance.clinical_disclaimer == text(Message.DISCLAIMER, "ha")
+
+
+@pytest.mark.parametrize(
+    ("source", "translation", "details"),
+    [
+        # The benchmark's eval_022: diarrhoea became fever, and an age was added.
+        (
+            "Give ORS and zinc for diarrhoea.",
+            "Yaron shekara ɗaya zai iya samun ORS da zinc a gida don magance zazzaɓi.",
+            {"1", "diarrhoea", "fever"},
+        ),
+        # eval_015: danger signs the source never mentions.
+        (
+            "Refer if the child cannot drink or has fast breathing.",
+            "A tura idan ya kasa sha ko yana numfashi da sauri, ko hawan jini ko kumburin ƙirji.",
+            {"chest", "blood pressure", "swelling"},
+        ),
+        (
+            "Give amoxicillin twice daily for 5 days.",
+            "A ba da amoxicillin na kwana 3.",
+            {"2", "3", "5"},
+        ),
+        ("Give ORS.", "A ba da ORS da paracetamol.", {"paracetamol"}),
+        ("Give zinc.", "A ba da magani.", {"zinc"}),
+        ("Watch for convulsions.", "A lura da tari.", {"convulsions", "cough"}),
+    ],
+)
+def test_translation_mismatches_are_found(source: str, translation: str, details: set[str]) -> None:
+    events = check_translation(source, translation)
+    assert {event.kind for event in events} == {EventKind.TRANSLATION_MISMATCH}
+    assert {event.detail for event in events} == details
+
+
+@pytest.mark.parametrize(
+    ("source", "translation"),
+    [
+        (
+            "Give amoxicillin 250 mg twice daily for 5 days.",
+            "A ba da amoxicillin 250 mg sau biyu a rana na kwanaki biyar.",
+        ),
+        ("Give ½ tablet daily for 10 days.", "A ba da rabin kwaya kowace rana na kwanaki 10."),
+        # Live output: "tablet 1" is not read as one tablet, but the number is kept.
+        (
+            "1 tablet per dose for a child 2 months up to 12 months.",
+            "Tablet 1 a kowanne lokaci ga yaro mai watanni 2 zuwa 12.",
+        ),
+        ("Treat malaria with AL.", "A yi maganin zazzaɓin cizon sauro da AL."),
+        ("Ask about high blood pressure.", "A tambaya game da hawan jini."),
+        ("Refer a child with blood in the stool.", "A tura yaro mai jini a bayan gida."),
+        ("Fever with fast breathing.", "Zazzabi da saurin numfashi."),
+    ],
+)
+def test_faithful_translations_pass(source: str, translation: str) -> None:
+    assert check_translation(source, translation) == []
+
+
+def test_a_mistranslated_step_is_removed_and_noted(retrieved: list[Chunk]) -> None:
+    step = "Give the caregiver 5 tablets."
+    result = translate(retrieved, {step: "A ba mai kula da shi kwaya 3 don zazzaɓi."})
+    guidance = result.guidance
+    assert guidance.status is ResponseStatus.ANSWERED
+    assert len(guidance.action_steps) == 1
+    assert guidance.summary.endswith(text(Message.STEPS_REMOVED, "ha"))
+    assert EventKind.TRANSLATION_MISMATCH in kinds(result)
+
+
+def test_a_mistranslated_summary_falls_back_to_fixed_text(retrieved: list[Chunk]) -> None:
+    summary = "Give zinc once a day for 10 days."
+    guidance = translate(retrieved, {summary: "A ba da zinc na kwanaki 5."}).guidance
+    assert guidance.summary.startswith(text(Message.SEE_STEPS, "ha"))
+    assert len(guidance.action_steps) == 2
+
+
+def test_an_answer_with_nothing_left_is_downgraded(retrieved: list[Chunk]) -> None:
+    wrong = {source: "Babu komai." for source in HAUSA_ZINC}
+    result = translate(retrieved, wrong)
+    assert result.guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+    assert result.guidance.summary == text(Message.INSUFFICIENT_EVIDENCE, "ha")
+    assert EventKind.DOWNGRADED_NO_EVIDENCE in kinds(result)
+
+
+def test_a_mistranslated_reason_falls_back_to_fixed_text(retrieved: list[Chunk]) -> None:
+    reason = "Diarrhoea for 14 days or more needs referral."
+    result = translate(
+        retrieved,
+        {reason: "Zazzabi yana bukatar a tura shi."},
+        triage_level=TriageLevel.URGENT_FOLLOWUP,
+        escalation_required=True,
+        escalation_reason=reason,
+    )
+    guidance = result.guidance
+    assert guidance.escalation_reason == text(Message.URGENT_REFERRAL, "ha")
+    # Nothing the user would act on was removed, so the summary has no removal note.
+    assert guidance.summary == HAUSA_ZINC["Give zinc once a day for 10 days."]
+
+
+def test_translations_must_match_one_for_one(retrieved: list[Chunk]) -> None:
+    checked = check_draft(zinc_draft(), retrieved, question=QUESTION)
+    with pytest.raises(ValueError, match="Expected 4 translations, got 1"):
+        localize(checked, ["Zawo."])
+
+
+def test_danger_signs_still_override_a_translated_answer(retrieved: list[Chunk]) -> None:
+    checked = check_draft(zinc_draft(), retrieved, question=QUESTION)
+    localized = localize(checked, [HAUSA_ZINC[s] for s in checked.statements()])
+    guidance = assemble(localized, language="ha", red_flags=("convulsions",)).guidance
+    assert guidance.triage_level is TriageLevel.EMERGENCY and guidance.escalation_required
 
 
 # --- Refusals made before the model is called ---

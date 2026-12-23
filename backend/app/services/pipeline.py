@@ -1,9 +1,11 @@
 """The end-to-end question flow: ASR, safety, retrieval, generation, verification, telemetry.
 
 Order matters. Red flags are found first, on the raw question, so no later refusal can hide an
-emergency. Personal details are scrubbed before the model sees the text. Every answer passes
-through ``verifier.verify``, and every early exit goes through ``verifier.build_refusal``, so
-the safety overrides always apply.
+emergency. Personal details are scrubbed before the model sees the text. Answers are drafted
+in English and checked by ``verifier.check_draft``; for Hausa, only the statements that passed
+are translated, and ``verifier.localize`` checks the translation. Every answer then goes
+through ``verifier.assemble``, and every early exit through ``verifier.build_refusal``, so the
+safety overrides always apply.
 """
 
 import re
@@ -42,9 +44,11 @@ from app.services.retrieval import CorpusIndex, HybridRetriever
 from app.services.safety import detect_prompt_injection, detect_red_flags, scrub_pii
 from app.services.verifier import (
     VerificationResult,
+    assemble,
     build_language_refusal,
     build_refusal,
-    verify,
+    check_draft,
+    localize,
 )
 
 MAX_QUESTION_CHARS = 1000
@@ -64,9 +68,11 @@ class Retriever(Protocol):
 class Generator(Protocol):
     def normalize_query(self, question: str) -> Completion[str]: ...
 
-    def draft(
-        self, question: str, chunks: Sequence[Chunk], language: ResponseLanguage
-    ) -> Completion[GuidanceDraft]: ...
+    def draft(self, question: str, chunks: Sequence[Chunk]) -> Completion[GuidanceDraft]: ...
+
+    def translate(
+        self, statements: Sequence[str], language: ResponseLanguage
+    ) -> Completion[list[str]]: ...
 
 
 class StageTimings(BaseModel):
@@ -279,21 +285,25 @@ class ClinicalPipeline:
                         ResponseStatus.REFUSED_OUT_OF_SCOPE, language, red_flags
                     )
                 else:
-                    # 3. Draft from the passages, then check every claim.
+                    # 3. Draft in English from the passages, then check every claim.
                     chunks = [found.chunk for found in retrieval.chunks]
-                    draft = self._generator.draft(scrubbed, chunks, language)
+                    draft = self._generator.draft(scrubbed, chunks)
                     input_tokens += draft.input_tokens
                     output_tokens += draft.output_tokens
                     generation_ms += watch.lap()
-                    verification = verify(
-                        draft.value,
-                        chunks,
-                        language=language,
-                        red_flags=red_flags,
-                        question=scrubbed,
-                    )
+                    checked = check_draft(draft.value, chunks, question=scrubbed)
+                    verification_ms += watch.lap()
+                    # 4. Translate only what passed, and check the translation too.
+                    statements = checked.statements()
+                    if language != "en" and statements:
+                        translated = self._generator.translate(statements, language)
+                        input_tokens += translated.input_tokens
+                        output_tokens += translated.output_tokens
+                        generation_ms += watch.lap()
+                        checked = localize(checked, translated.value)
+                    verification = assemble(checked, language=language, red_flags=red_flags)
                     guidance = verification.guidance
-                    verification_ms = watch.lap()
+                    verification_ms += watch.lap()
             except GenerationError as error:
                 # Fail closed: no answer, but danger signs still make it an emergency.
                 generation_error = str(error)

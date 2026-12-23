@@ -15,6 +15,7 @@ from app.schemas.clinical import (
     GuidanceDraft,
     NormalizedQuery,
     ResponseStatus,
+    TranslatedStatements,
     TriageLevel,
 )
 from app.schemas.corpus import Chunk
@@ -143,7 +144,7 @@ def test_draft_schema_without_passages_is_the_plain_schema() -> None:
 def test_draft_sends_passages_and_question(corpus: dict[str, Chunk]) -> None:
     fake = FakeCompletions(reply())
     chunk = corpus["who_chw_2011_p072_c001"]
-    result = make(fake).draft("How much zinc?", [chunk], "ha")
+    result = make(fake).draft("How much zinc?", [chunk])
 
     assert (result.value, result.input_tokens, result.output_tokens) == (DRAFT, 120, 30)
     call = fake.calls[0]
@@ -155,7 +156,9 @@ def test_draft_sends_passages_and_question(corpus: dict[str, Chunk]) -> None:
     assert call["reasoning_effort"] is omit
     assert call["max_completion_tokens"] == 3000
     system, user = call["messages"]
-    assert "Hausa" in system["content"]
+    assert "Write everything in English, even if the question is in Hausa" in system["content"]
+    assert "Do not add advice, first aid, reasons or reassurance" in system["content"]
+    assert "A symptom in the question is not a danger" in system["content"]
     assert f'<passage chunk_id="{chunk.chunk_id}">' in user["content"]
     assert "[1]" not in user["content"]
     assert "page 70" in user["content"]
@@ -164,13 +167,13 @@ def test_draft_sends_passages_and_question(corpus: dict[str, Chunk]) -> None:
 
 def test_draft_without_passages_says_so() -> None:
     fake = FakeCompletions(reply())
-    make(fake).draft("Anything?", [], "en")
+    make(fake).draft("Anything?", [])
     assert "(no passages were found)" in fake.calls[0]["messages"][1]["content"]
 
 
 def test_reasoning_effort_is_sent_with_temperature_when_set() -> None:
     fake = FakeCompletions(reply())
-    make(fake, reasoning_effort="low").draft("q", [], "en")
+    make(fake, reasoning_effort="low").draft("q", [])
     assert fake.calls[0]["reasoning_effort"] == "low"
     assert fake.calls[0]["temperature"] == 0.0
 
@@ -178,8 +181,8 @@ def test_reasoning_effort_is_sent_with_temperature_when_set() -> None:
 def test_a_rejected_temperature_is_dropped_for_good() -> None:
     fake = FakeCompletions(bad_request("Unsupported parameter: 'temperature'"), reply(), reply())
     generator = make(fake)
-    generator.draft("q", [], "en")
-    generator.draft("q", [], "en")
+    generator.draft("q", [])
+    generator.draft("q", [])
     assert [call["temperature"] for call in fake.calls] == [0.0, omit, omit]
 
 
@@ -195,11 +198,11 @@ def test_a_rejected_temperature_is_dropped_for_good() -> None:
 )
 def test_failures_raise_generation_error(outcome: object) -> None:
     with pytest.raises(GenerationError):
-        make(FakeCompletions(outcome)).draft("q", [], "en")
+        make(FakeCompletions(outcome)).draft("q", [])
 
 
 def test_missing_usage_counts_as_zero() -> None:
-    result = make(FakeCompletions(reply(usage=False))).draft("q", [], "en")
+    result = make(FakeCompletions(reply(usage=False))).draft("q", [])
     assert (result.input_tokens, result.output_tokens) == (0, 0)
 
 
@@ -220,3 +223,28 @@ def test_normalize_query_returns_the_english_query() -> None:
 def test_an_empty_translation_is_an_error() -> None:
     with pytest.raises(GenerationError, match="empty"):
         make(FakeCompletions(reply(NormalizedQuery(english_query=" ")))).normalize_query("q")
+
+
+# --- Answer translation ---
+
+
+def test_translate_sends_numbered_statements_and_the_glossary() -> None:
+    fake = FakeCompletions(reply(TranslatedStatements(translations=["A ba da zinc.", "Zawo."])))
+    result = make(fake).translate(["Give zinc.", "Diarrhoea."], "ha")
+
+    assert result.value == ["A ba da zinc.", "Zawo."]
+    assert (result.input_tokens, result.output_tokens) == (120, 30)
+    call = fake.calls[0]
+    assert call["response_format"] is TranslatedStatements
+    system, user = call["messages"]
+    assert "into Hausa" in system["content"]
+    assert '"zawo" for diarrhoea' in system["content"]
+    assert user["content"] == (
+        '<statement n="1">Give zinc.</statement>\n<statement n="2">Diarrhoea.</statement>'
+    )
+
+
+def test_a_translation_with_the_wrong_count_is_an_error() -> None:
+    fake = FakeCompletions(reply(TranslatedStatements(translations=["A ba da zinc."])))
+    with pytest.raises(GenerationError, match="Expected 2 translations, got 1"):
+        make(fake).translate(["Give zinc.", "Diarrhoea."], "ha")

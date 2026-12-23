@@ -1,7 +1,8 @@
 """An offline stand-in for the model, so the harness runs in CI with no key and no network.
 
 It answers with the first sentence of the best passage, copied word for word, so the scores
-from a mock run test the harness and the safety layer, not answer quality.
+from a mock run test the harness and the safety layer, not answer quality. Its "translation"
+only swaps in the glossary's Hausa words, so translated answers pass the translation check.
 """
 
 import re
@@ -17,6 +18,8 @@ from app.schemas.clinical import (
 )
 from app.schemas.corpus import Chunk
 from app.services.generator import Completion
+from app.services.glossary import TERMS
+from app.services.text import normalize
 
 # Enough Hausa to search the excerpts. The real pipeline asks the model to translate.
 GLOSSARY = {
@@ -44,9 +47,7 @@ class MockGenerator:
         words = re.findall(r"[\w']+", question.lower())
         return Completion(" ".join(GLOSSARY.get(w, w) for w in words), 0, 0)
 
-    def draft(
-        self, question: str, chunks: Sequence[Chunk], language: ResponseLanguage
-    ) -> Completion[GuidanceDraft]:
+    def draft(self, question: str, chunks: Sequence[Chunk]) -> Completion[GuidanceDraft]:
         if not chunks:
             return Completion(_refusal(), 0, 0)
         best = chunks[0]
@@ -64,6 +65,17 @@ class MockGenerator:
             refusal_reason=None,
         )
         return Completion(draft, 0, 0)
+
+    def translate(
+        self, statements: Sequence[str], language: ResponseLanguage
+    ) -> Completion[list[str]]:
+        translated = []
+        for statement in statements:
+            folded = normalize(statement)
+            for term in TERMS:
+                folded = term.english_pattern.sub(term.hausa, folded)
+            translated.append(folded)
+        return Completion(translated, 0, 0)
 
 
 def _refusal() -> GuidanceDraft:

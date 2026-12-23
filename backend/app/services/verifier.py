@@ -9,13 +9,15 @@ Nothing the model writes reaches the user unless it passes these checks:
 3. An answer left with no verified citation becomes REFUSED_INSUFFICIENT_EVIDENCE.
 4. A danger sign found by ``safety.detect_red_flags`` forces EMERGENCY and escalation,
    whatever the model said and whatever the status.
+5. A translated statement must keep the numbers, medicines and glossary terms of the English
+   statement it came from, or it is removed.
 """
 
 import itertools
 import re
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from enum import StrEnum
 from fractions import Fraction
@@ -30,6 +32,7 @@ from app.schemas.clinical import (
     TriageLevel,
 )
 from app.schemas.corpus import Chunk
+from app.services.glossary import TERMS
 from app.services.messages import Message, danger_signs_sentence, text
 from app.services.quantities import Quantity, extract_quantities, is_supported
 from app.services.text import normalize
@@ -111,6 +114,7 @@ class EventKind(StrEnum):
     DOWNGRADED_NO_EVIDENCE = "downgraded_no_evidence"
     EMERGENCY_OVERRIDE = "emergency_override"
     INCONSISTENT_TRIAGE = "inconsistent_triage"
+    TRANSLATION_MISMATCH = "translation_mismatch"
 
 
 @dataclass(frozen=True)
@@ -367,15 +371,40 @@ def build_language_refusal(red_flags: Sequence[str]) -> ClinicalGuidancePayload:
     return build_refusal(ResponseStatus.REFUSED_OUT_OF_SCOPE, "en", red_flags, message=both)
 
 
-def verify(
-    draft: GuidanceDraft,
-    retrieved: Sequence[Chunk],
-    *,
-    language: ResponseLanguage,
-    red_flags: Sequence[str],
-    question: str,
-) -> VerificationResult:
-    """Turn a model draft into a response that satisfies every rule in this module."""
+@dataclass
+class CheckedDraft:
+    """A draft whose citations and statements have been checked, before the safety rules.
+
+    The statements are the model's own, in the language it drafted in. Translation replaces
+    them through ``localize``; ``assemble`` then applies the safety rules.
+    """
+
+    status: ResponseStatus
+    triage: TriageLevel
+    escalation_required: bool
+    summary: str | None
+    """``None`` if the model's summary failed the checks or the draft is a refusal."""
+    action_steps: list[str]
+    danger_signs: list[str]
+    escalation_reason: str | None
+    """The model's reason, if it gave one and it passed the checks."""
+    citations: list[Citation]
+    events: list[VerificationEvent]
+    rejected: int
+    """How many statements were removed."""
+    draft_citation_count: int
+    draft_triage: TriageLevel
+    draft_escalation: bool
+
+    def statements(self) -> list[str]:
+        """The model-written text that reaches the user, in a fixed order."""
+        head = [self.summary] if self.summary is not None else []
+        tail = [self.escalation_reason] if self.escalation_reason is not None else []
+        return head + self.action_steps + self.danger_signs + tail
+
+
+def check_draft(draft: GuidanceDraft, retrieved: Sequence[Chunk], *, question: str) -> CheckedDraft:
+    """Check every citation and statement in a draft against the retrieved passages."""
     events: list[VerificationEvent] = []
     by_id = {chunk.chunk_id: chunk for chunk in retrieved}
 
@@ -418,19 +447,109 @@ def verify(
         rejected += bool(problems)
         return None if problems else claim.text.strip()
 
-    status = draft.status
-    triage = draft.triage_level
-    summary = check(draft.summary) if status is ResponseStatus.ANSWERED else None
-    steps = (
-        [s for s in map(check, draft.action_steps) if s]
-        if status is ResponseStatus.ANSWERED
-        else []
+    answered = draft.status is ResponseStatus.ANSWERED
+    summary = check(draft.summary) if answered else None
+    steps = [s for s in map(check, draft.action_steps) if s] if answered else []
+    signs = [s for s in map(check, draft.danger_signs_to_watch) if s] if answered else []
+
+    model_reason = (draft.escalation_reason or "").strip()
+    cited = "\n".join(by_id[i].text for i in verified_ids)
+    reason = model_reason if model_reason and not _problems(model_reason, cited, question) else None
+
+    return CheckedDraft(
+        status=draft.status,
+        triage=draft.triage_level,
+        escalation_required=draft.escalation_required,
+        summary=summary,
+        action_steps=steps,
+        danger_signs=signs,
+        escalation_reason=reason,
+        citations=citations,
+        events=events,
+        rejected=rejected,
+        draft_citation_count=len(draft.citations),
+        draft_triage=draft.triage_level,
+        draft_escalation=draft.escalation_required,
     )
-    signs = (
-        [s for s in map(check, draft.danger_signs_to_watch) if s]
-        if status is ResponseStatus.ANSWERED
-        else []
+
+
+# --- Translation ---
+
+
+def check_translation(source: str, translation: str) -> list[VerificationEvent]:
+    """Differences in numbers, medicines and glossary terms between a statement and its
+    translation. A number or term may be neither added nor dropped."""
+    events = []
+    original, translated = extract_quantities(source), extract_quantities(translation)
+    for quantity in translated:
+        if not is_supported(quantity, original):
+            events.append(VerificationEvent(EventKind.TRANSLATION_MISMATCH, f"{quantity.raw}"))
+    for quantity in original:
+        # Hausa may put a unit where it is not read with its number ("tablet 1"), so a bare
+        # number of the same value counts as kept.
+        bare = any(found.unit is None and found.raw == quantity.raw for found in translated)
+        if not (bare or is_supported(quantity, translated)):
+            events.append(VerificationEvent(EventKind.TRANSLATION_MISMATCH, f"{quantity.raw}"))
+    for medicine in sorted(_medicines(source) ^ _medicines(translation)):
+        events.append(VerificationEvent(EventKind.TRANSLATION_MISMATCH, medicine))
+    for term in TERMS:
+        if term.in_english(source) != term.in_hausa(translation):
+            events.append(VerificationEvent(EventKind.TRANSLATION_MISMATCH, term.english))
+    return events
+
+
+def localize(checked: CheckedDraft, translations: Sequence[str]) -> CheckedDraft:
+    """Swap the checked statements for their translations, removing any that do not match.
+
+    ``translations`` must follow ``checked.statements()`` one for one.
+    """
+    sources = checked.statements()
+    if len(translations) != len(sources):
+        raise ValueError(f"Expected {len(sources)} translations, got {len(translations)}")
+    events = list(checked.events)
+    rejected = checked.rejected
+    kept: dict[int, str] = {}
+    for position, (source, translation) in enumerate(zip(sources, translations, strict=True)):
+        problems = check_translation(source, translation)
+        if not translation.strip():
+            problems.append(VerificationEvent(EventKind.TRANSLATION_MISMATCH, "empty"))
+        events.extend(problems)
+        if problems:
+            rejected += 1
+        else:
+            kept[position] = translation.strip()
+
+    position = 0
+
+    def take() -> str | None:
+        nonlocal position
+        position += 1
+        return kept.get(position - 1)
+
+    summary = take() if checked.summary is not None else None
+    steps = [take() for _ in checked.action_steps]
+    signs = [take() for _ in checked.danger_signs]
+    reason = take() if checked.escalation_reason is not None else None
+    return replace(
+        checked,
+        summary=summary,
+        action_steps=[s for s in steps if s],
+        danger_signs=[s for s in signs if s],
+        escalation_reason=reason,
+        events=events,
+        # A missing escalation reason falls back to fixed text, so it is not counted as advice.
+        rejected=rejected - (checked.escalation_reason is not None and reason is None),
     )
+
+
+def assemble(
+    checked: CheckedDraft, *, language: ResponseLanguage, red_flags: Sequence[str]
+) -> VerificationResult:
+    """Apply the safety rules to a checked draft and build the response."""
+    events = list(checked.events)
+    status, triage = checked.status, checked.triage
+    summary, steps, signs = checked.summary, checked.action_steps, checked.danger_signs
+    citations = checked.citations
 
     if status is ResponseStatus.ANSWERED and (not citations or (summary is None and not steps)):
         events.append(VerificationEvent(EventKind.DOWNGRADED_NO_EVIDENCE, ""))
@@ -438,7 +557,7 @@ def verify(
 
     if status is ResponseStatus.ANSWERED:
         summary = summary or text(Message.SEE_STEPS, language)
-        if rejected:
+        if checked.rejected:
             summary = f"{summary} {text(Message.STEPS_REMOVED, language)}"
         if triage is TriageLevel.OUT_OF_SCOPE:
             events.append(VerificationEvent(EventKind.INCONSISTENT_TRIAGE, triage.value))
@@ -452,21 +571,16 @@ def verify(
         ):
             triage = TriageLevel.OUT_OF_SCOPE
 
-    escalate = draft.escalation_required or triage is TriageLevel.EMERGENCY
+    escalate = checked.escalation_required or triage is TriageLevel.EMERGENCY
     if red_flags:
-        if triage is not TriageLevel.EMERGENCY or not draft.escalation_required:
+        if triage is not TriageLevel.EMERGENCY or not checked.escalation_required:
             events.append(VerificationEvent(EventKind.EMERGENCY_OVERRIDE, ",".join(red_flags)))
         triage, escalate = TriageLevel.EMERGENCY, True
         reason: str | None = danger_signs_sentence(list(red_flags), language)
     elif triage is TriageLevel.EMERGENCY:
         reason = text(Message.URGENT_REFERRAL, language)
     elif escalate:
-        model_reason = (draft.escalation_reason or "").strip()
-        cited = "\n".join(by_id[i].text for i in verified_ids)
-        reason = (
-            model_reason if model_reason and not _problems(model_reason, cited, question) else None
-        )
-        reason = reason or text(Message.URGENT_REFERRAL, language)
+        reason = checked.escalation_reason or text(Message.URGENT_REFERRAL, language)
     else:
         reason = None
 
@@ -486,8 +600,21 @@ def verify(
     return VerificationResult(
         guidance=guidance,
         events=events,
-        draft_citation_count=len(draft.citations),
-        verified_citation_count=len(citations),
-        draft_triage=draft.triage_level,
-        draft_escalation=draft.escalation_required,
+        draft_citation_count=checked.draft_citation_count,
+        verified_citation_count=len(checked.citations),
+        draft_triage=checked.draft_triage,
+        draft_escalation=checked.draft_escalation,
     )
+
+
+def verify(
+    draft: GuidanceDraft,
+    retrieved: Sequence[Chunk],
+    *,
+    language: ResponseLanguage,
+    red_flags: Sequence[str],
+    question: str,
+) -> VerificationResult:
+    """Turn a model draft into a response that satisfies every rule in this module."""
+    checked = check_draft(draft, retrieved, question=question)
+    return assemble(checked, language=language, red_flags=red_flags)

@@ -63,7 +63,7 @@ class SafetyFlag(BaseModel):
 class DraftClaim(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(description="One statement, in the response language")
+    text: str = Field(description="One statement, in English")
     chunk_ids: list[str] = Field(description="IDs of the retrieved passages that support it")
 
 
@@ -92,3 +92,11 @@ class NormalizedQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     english_query: str = Field(description="The question as a short clinical English query")
+
+
+class TranslatedStatements(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    translations: list[str] = Field(
+        description="One translation for each statement, in the order they were given"
+    )
