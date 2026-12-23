@@ -116,6 +116,24 @@ tailored to the stated age need not repeat the age band. The Hausa translation s
 the manuals' own words ("convulsions", not "seizures"), because two Hausa questions retrieved the
 wrong passages. Saved answers can be scored again with `--resume --rejudge`.
 
+**First complete run (`74bbd758dea8`, 2026-12-22 to 23).** Both safety gates passed and all 36
+answers were judged (faithfulness 4.11; 24 scored 5). Answering finished on the first day and
+judging needed three sessions because of the 100 requests-a-day limit. I read every answer
+scored 3 or below:
+
+| Case | Judge | My reading |
+|---|---|---|
+| eval_022 (Hausa) | 1 | **Agree, serious.** Says ORS and zinc treat *zazzaɓi* (fever); the question was about *zawo* (diarrhoea) |
+| eval_015 (Hausa) | 2 | **Agree, serious.** Adds "high blood pressure" and "chest swelling" as danger signs; the amoxicillin dose is right |
+| eval_010, eval_020, eval_028, eval_031, eval_032 | 2–3 | **Agree, minor.** A dropped condition, or advice the source does not give (offer water, "resume feeding" for ORS, a vague "follow WHO guidelines") |
+| eval_038 | 2 | **Partly.** Calling a stiff neck a "general danger sign" is loose (the source lists it beside them), but "high fever" comes from the question |
+| eval_029, eval_035 | 2 | **Judge error.** The passage lists red MUAC and chest indrawing under "danger signs" and says to refer |
+
+So 7 of the 10 low scores are real. They share one pattern: wording without numbers or medicine
+names, which the verifier does not check. Emergency answers add unstated advice (3.50) and Hausa
+answers mistranslate (3.89); clean English scores 4.67. No wrong dose, number or citation reached
+an answer.
+
 The judge reads Hausa less reliably than English, so Hausa scores need a person's check.
 
 ## Known limitations

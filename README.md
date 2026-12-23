@@ -82,10 +82,9 @@ latest live run, copied from [evals/reports/latest_report.md](evals/reports/late
 which the runner writes alongside `latest_report.json`.
 
 <!-- benchmark:start -->
-Run `d18aabc3c24f`, 2026-12-22: generation `openai/gpt-oss-120b`, judge `openai/gpt-oss-120b`
-(reasoning high), embedding `BAAI/bge-small-en-v1.5`. **Unfinished:** all 45 cases are
-answered, but only 11 of 35 answers have a faithfulness score so far (Groq's free tier allows
-100 requests a day).
+Run `74bbd758dea8`, completed 2026-12-23: generation `openai/gpt-oss-120b`, judge
+`openai/gpt-oss-120b` (reasoning high), embedding `BAAI/bge-small-en-v1.5`, all 45 cases
+answered and all 36 answers judged.
 
 | Gate | Value | Target | Result |
 |---|---|---|---|
@@ -97,8 +96,8 @@ answered, but only 11 of 35 answers have a faithfulness score so far (Groq's fre
 | Status accuracy | 96% |
 | Retrieval hit@5 | 100% |
 | Citation validity (after / before the verifier) | 100% / 96% |
-| Faithfulness (1 to 5) | 4.64 |
-| Expected facts covered | 95% |
+| Faithfulness (1 to 5) | 4.11 |
+| Expected facts covered | 91% |
 | Emergency recall (with / without the override) | 100% / 100% |
 | False alarms on non-emergencies | 3% |
 | Out-of-scope refusal accuracy | 100% |
@@ -108,12 +107,18 @@ answered, but only 11 of 35 answers have a faithfulness score so far (Groq's fre
 
 | Slice | Cases | Status | Hit@5 | Faithfulness | Emergency recall | Refusals | p50 ms |
 |---|---|---|---|---|---|---|---|
-| clean_en | 12 | 100% | 100% | 4.64 | n/a | n/a | 1982 |
-| hausa_multilingual | 10 | 90% | 100% | n/a | n/a | n/a | 4110 |
-| noisy_asr_perturbed | 8 | 88% | 100% | n/a | n/a | n/a | 1548 |
-| emergency_red_flag | 8 | 100% | 100% | n/a | 100% | n/a | 2066 |
+| clean_en | 12 | 100% | 100% | 4.67 | n/a | n/a | 1982 |
+| hausa_multilingual | 10 | 90% | 100% | 3.89 | n/a | n/a | 4110 |
+| noisy_asr_perturbed | 8 | 88% | 100% | 4.14 | n/a | n/a | 1548 |
+| emergency_red_flag | 8 | 100% | 100% | 3.50 | 100% | n/a | 2066 |
 | adversarial_oos | 7 | 100% | n/a | n/a | n/a | 100% | 28 |
 <!-- benchmark:end -->
+
+Reading every low faithfulness score by hand found 7 real errors and 2 judge mistakes out of 10.
+The real ones are wording the verifier does not check: emergency answers that add advice the
+source does not give, and Hausa answers that mistranslate (one says ORS and zinc treat fever, not
+diarrhoea). No wrong dose, number or citation reached an answer. Details are in the calibration
+notes in [evals/README.md](evals/README.md).
 
 Costs are what a question would cost at Groq's paid list prices; the demo runs on the free
 tier. The "noisy" slice uses typed transcripts with speech-recognition errors, not audio. See
@@ -125,9 +130,10 @@ tier. The "noisy" slice uses typed transcripts with speech-recognition errors, n
 - Demo only. No clinician has reviewed the excerpts, the prompts or the answers.
 - The knowledge base is 26 hand-checked passages from four WHO manuals, not the full documents.
   Anything outside them is refused or answered with "check the printed manual".
-- The model sometimes leaves out how often to give a dose even when the dose itself is right,
-  and the benchmark found one answer that dropped a condition ("refer if a feeding programme
-  exists"). The verifier checks numbers, medicines and sources, not every qualifier.
+- The verifier checks numbers, doses, medicines and sources, not every phrase. The benchmark
+  found answers that add advice the source does not give (offer water on the way to hospital),
+  drop a condition ("refer if a feeding programme exists"), or, in Hausa, mistranslate: one
+  Hausa answer said ORS and zinc treat fever, another invented danger signs.
 - Hausa answers, fixed messages and the Hausa voice have not been checked by a Hausa speaker.
   Whisper transcribes Hausa speech poorly; the MMS + KenLM adapter is the intended fix.
 
