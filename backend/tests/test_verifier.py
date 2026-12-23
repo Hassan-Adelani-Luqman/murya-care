@@ -293,9 +293,18 @@ def test_ages_and_symptom_durations_may_come_from_the_question(retrieved: list[C
     assert run(zinc_draft(summary=summary), retrieved).events == []
 
 
-def test_patient_measurements_may_come_from_the_question(retrieved: list[Chunk]) -> None:
-    # Found in a live Hausa answer that repeated the breathing rate while giving treatment.
-    question = "A 4 month old breathing 55 breaths per minute with diarrhoea. Zinc dose?"
+@pytest.mark.parametrize(
+    "question",
+    [
+        # Found in a live Hausa answer that repeated the breathing rate while giving treatment.
+        "A 4 month old breathing 55 breaths per minute with diarrhoea. Zinc dose?",
+        # The benchmark's eval_015 gives the rate in Hausa: "breathing 55 times a minute".
+        "Jariri dan wata hudu yana zawo kuma yana numfashi sau hamsin da biyar a minti daya.",
+    ],
+)
+def test_patient_measurements_may_come_from_the_question(
+    retrieved: list[Chunk], question: str
+) -> None:
     statement = "With 55 breaths per minute, give ½ tablet daily for 10 days."
     result = run(zinc_draft(action_steps=[claim(statement)]), retrieved, question=question)
     assert result.guidance.action_steps == [statement]
@@ -683,6 +692,10 @@ DAY = 24 * 60
         ("Give 1½ tablets", {(Fraction(3, 2), "tablet")}),
         ("38°C", {(Fraction(38), "celsius")}),
         ("50 breaths per minute", {(Fraction(50), "breath")}),
+        ("numfashi sau hamsin da biyar a minti daya", {(Fraction(55), "breath")}),
+        ("breathing 55 times a minute", {(Fraction(55), "breath")}),
+        ("numfashi 55 a minti", {(Fraction(55), "breath")}),
+        ("breathing stopped for 5 minutes", {(Fraction(5), "minute")}),
         ("one of these signs", set()),
         ("the 2nd dose", set()),
         ("kwana goma sha huɗu", {(Fraction(14 * DAY), "minute")}),

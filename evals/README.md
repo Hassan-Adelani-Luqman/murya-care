@@ -154,8 +154,9 @@ A live spot check of four cases after the changes (not a benchmark run):
   mistranslation no number, medicine or glossary check can see.
 * eval_031 and eval_032 no longer advise water or breastfeeds on the way, and eval_031 no
   longer lists the fever as a danger sign. eval_032's summary still calls it one.
-* Older issue: a Hausa breathing rate ("sau 55", 55 times) does not match "55 breaths", so
-  English summaries that repeat it are removed.
+* Older issue, since fixed: a Hausa breathing rate ("numfashi sau 55 a minti", breathing 55
+  times a minute) was read as 55 times, so English summaries that repeated it as "55 breaths"
+  were removed. A count between a breathing word and "a minute" now reads as breaths.
 
 ## Known limitations
 

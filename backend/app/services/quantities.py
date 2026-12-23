@@ -192,6 +192,32 @@ def _assign_units(tokens: list[str], numbers: list[_Number]) -> None:
                 right.unit, right.factor = left.unit, left.factor
 
 
+_BREATH_WORDS = frozenset("breath breaths breathe breathes breathing numfashi".split())
+_MINUTE_WORDS = frozenset("minute minutes min mins minti mintuna".split())
+# Words that make "minute" a rate: "a minute", "per minute", "in one minute", "a minti daya".
+_PER = frozenset("a per each every in one 1 daya kowane kowace cikin".split())
+
+
+def _read_breathing_rates(tokens: list[str], numbers: list[_Number]) -> None:
+    """A count with a breathing word just before it and "a minute" after it is breaths.
+
+    Hausa says "numfashi sau 55 a minti" (breathing 55 times a minute), and English
+    "breathing 55 times a minute", so the count would otherwise read as times or minutes.
+    "Breathing stopped for 5 minutes" stays minutes, because the minute word follows the
+    number directly.
+    """
+    for number in numbers:
+        if number.unit not in (None, "times", "minute"):
+            continue
+        if not _BREATH_WORDS.intersection(tokens[max(0, number.start - 3) : number.start]):
+            continue
+        for j in range(number.end + 1, min(number.end + 5, len(tokens))):
+            if tokens[j] in _MINUTE_WORDS:
+                if j - 1 > number.end and tokens[j - 1] in _PER:
+                    number.unit, number.factor = "breath", Fraction(1)
+                break
+
+
 def extract_quantities(text: str) -> set[Quantity]:
     """Return every number in the text, with its unit where one is given.
 
@@ -200,6 +226,7 @@ def extract_quantities(text: str) -> set[Quantity]:
     tokens = _tokens(text)
     numbers = _read_numbers(tokens)
     _assign_units(tokens, numbers)
+    _read_breathing_rates(tokens, numbers)
     found = set()
     for number in numbers:
         if number.from_word and number.unit is None:
