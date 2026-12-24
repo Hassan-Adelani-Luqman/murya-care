@@ -355,7 +355,7 @@ def test_groq_retry_hints_are_read(message: str | None, seconds: float | None) -
 def test_waits_follow_the_hint_but_are_capped(
     index_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runner, _ = run_evals.mock_runner(index_dir)
+    runner, _, _ = run_evals.mock_runner(index_dir)
     slept: list[float] = []
     monkeypatch.setattr(run_evals.time, "sleep", slept.append)
     runner.wait("Please try again in 7.66s")
@@ -379,8 +379,8 @@ def test_outcomes_record_the_search_query_and_verifier_details(
 def test_rejudge_scores_saved_answers_again(
     tmp_path: Path, index_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runner, models = run_evals.mock_runner(index_dir)
-    monkeypatch.setattr(run_evals, "mock_runner", lambda _: (runner, models))
+    runner, models, config = run_evals.mock_runner(index_dir)
+    monkeypatch.setattr(run_evals, "mock_runner", lambda *_: (runner, models, config))
     asked: list[str] = []
     real_answer = runner.pipeline.answer_text
 
@@ -478,7 +478,7 @@ def test_a_failed_gate_exits_1(
 def test_a_daily_limit_stops_the_run_and_resume_finishes_it(
     tmp_path: Path, index_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runner, models = run_evals.mock_runner(index_dir)
+    runner, models, config = run_evals.mock_runner(index_dir)
     answered: list[str] = []
     limit = {"calls": 5}
     real_answer = runner.pipeline.answer_text
@@ -493,7 +493,7 @@ def test_a_daily_limit_stops_the_run_and_resume_finishes_it(
         return result
 
     monkeypatch.setattr(runner.pipeline, "answer_text", answer_text)
-    monkeypatch.setattr(run_evals, "mock_runner", lambda _: (runner, models))
+    monkeypatch.setattr(run_evals, "mock_runner", lambda *_: (runner, models, config))
 
     code, output = run_mock(tmp_path, index_dir, "--limit", "10")
     assert code == run_evals.EXIT_UNFINISHED
@@ -510,7 +510,7 @@ def test_a_daily_limit_stops_the_run_and_resume_finishes_it(
 
 
 def test_a_minute_limit_waits_and_retries(index_dir: Path, cases: list[EvalCase]) -> None:
-    runner, _ = run_evals.mock_runner(index_dir)
+    runner, _, _ = run_evals.mock_runner(index_dir)
     runner.wait_seconds = 0
     real_answer = runner.pipeline.answer_text
     calls: list[int] = []
@@ -535,7 +535,7 @@ def test_resume_refuses_progress_from_another_run(tmp_path: Path) -> None:
 
 
 def test_judge_rate_limits_and_failures(index_dir: Path, cases: list[EvalCase]) -> None:
-    runner, _ = run_evals.mock_runner(index_dir)
+    runner, _, _ = run_evals.mock_runner(index_dir)
     runner.wait_seconds = 0
     answered = outcome(cases[0], summary="Give zinc.")
 
@@ -569,3 +569,217 @@ def test_reports_written_before_run_config_still_load() -> None:
         update={"run_config": RunConfig(provider="openai_compat"), "reliability": Reliability()}
     )
     assert EvalReport.model_validate_json(upgraded.model_dump_json()) == upgraded
+
+
+# --- Provider flags, reliability and the comparison metrics ---
+
+
+def test_a_mock_run_can_be_labelled_as_another_provider(tmp_path: Path, index_dir: Path) -> None:
+    code, output = run_mock(
+        tmp_path,
+        index_dir,
+        "--provider",
+        "anthropic",
+        "--model",
+        "claude-sonnet-5-6",
+        "--effort",
+        "low",
+        "--slice",
+        "hausa_multilingual",
+    )
+    assert code == run_evals.EXIT_OK
+    report = EvalReport.model_validate_json(output.read_text(encoding="utf-8"))
+    config = report.run_config
+    assert config is not None
+    assert (config.provider, config.model, config.effort) == (
+        "anthropic",
+        "claude-sonnet-5-6",
+        "low",
+    )
+    assert config.dataset_sha256 == report.dataset_sha256 and config.corpus_sha256
+    calls = [call for case in report.cases for call in case.model_calls]
+    assert calls and {(c.provider, c.model) for c in calls} == {("anthropic", "claude-sonnet-5-6")}
+    assert {c.stage for c in calls} == {"normalize", "draft", "translate"}
+    assert report.reliability is not None and report.reliability.model_calls == len(calls)
+    answered = [c for c in report.cases if c.status == "ANSWERED"]
+    assert answered and all(c.translated_statement_count for c in answered)
+    assert report.metrics.hausa_glossary_drop_rate == 0.0
+
+
+def test_a_run_cannot_resume_with_another_provider(tmp_path: Path, index_dir: Path) -> None:
+    import hashlib
+
+    sha = hashlib.sha256(run_evals.DEFAULT_DATASET.read_bytes()).hexdigest()
+    groq = f"mock:{sha}:openai_compat:mock:none:mock-overlap-judge"
+    (tmp_path / "report.progress.jsonl").write_text(
+        json.dumps({"fingerprint": groq}) + "\n", encoding="utf-8"
+    )
+    code, _ = run_mock(tmp_path, index_dir, "--limit", "1", "--provider", "anthropic", "--resume")
+    assert code == run_evals.EXIT_BAD_INPUT
+    code, _ = run_mock(
+        tmp_path, index_dir, "--limit", "1", "--provider", "openai_compat", "--resume"
+    )
+    assert code == run_evals.EXIT_OK
+
+
+def failed_call(kind: str) -> Any:
+    from app.schemas.telemetry import ModelCall
+
+    return ModelCall(
+        stage="draft",
+        provider="anthropic",
+        model="m",
+        effort="low",
+        stop_reason=None,
+        latency_ms=5,
+        error=kind,  # type: ignore[arg-type]
+    )
+
+
+def test_provider_outages_are_waited_out_not_recorded(
+    index_dir: Path, cases: list[EvalCase]
+) -> None:
+    runner, _, _ = run_evals.mock_runner(index_dir)
+    runner.wait_seconds = 0
+    real_answer = runner.pipeline.answer_text
+    calls: list[int] = []
+
+    def flaky(question: str, hint: Any = None) -> PipelineResult:
+        calls.append(1)
+        result = real_answer(question, hint)
+        if len(calls) < 3:  # an overloaded server, twice
+            return dataclasses.replace(
+                result,
+                generation_error="Error code: 529 overloaded",
+                model_calls=[failed_call("api")],
+            )
+        return result
+
+    runner.pipeline.answer_text = flaky  # type: ignore[method-assign]
+    assert runner.answer(cases[0]).generation_error is None
+    assert len(calls) == 3
+
+    def down(question: str, hint: Any = None) -> PipelineResult:
+        result = real_answer(question, hint)
+        return dataclasses.replace(
+            result, generation_error="down", model_calls=[failed_call("api")]
+        )
+
+    runner.pipeline.answer_text = down  # type: ignore[method-assign]
+    with pytest.raises(run_evals.RateLimited) as caught:
+        runner.answer(cases[0])
+    assert caught.value.scope == "unavailable"
+
+
+@pytest.mark.parametrize("kind", ["refusal", "schema"])
+def test_refusals_and_schema_failures_are_recorded_as_answers(
+    index_dir: Path, cases: list[EvalCase], kind: str
+) -> None:
+    runner, _, _ = run_evals.mock_runner(index_dir)
+    real_answer = runner.pipeline.answer_text
+
+    def failing(question: str, hint: Any = None) -> PipelineResult:
+        result = real_answer(question, hint)
+        return dataclasses.replace(result, generation_error=kind, model_calls=[failed_call(kind)])
+
+    runner.pipeline.answer_text = failing  # type: ignore[method-assign]
+    assert runner.answer(cases[0]).generation_error == kind  # the model's own failure counts
+
+
+def test_a_claude_rate_limit_without_a_groq_message_still_waits(
+    index_dir: Path, cases: list[EvalCase]
+) -> None:
+    runner, _, _ = run_evals.mock_runner(index_dir)
+    runner.wait_seconds = 0
+    real_answer = runner.pipeline.answer_text
+    calls: list[int] = []
+
+    def limited(question: str, hint: Any = None) -> PipelineResult:
+        calls.append(1)
+        result = real_answer(question, hint)
+        if len(calls) == 1:
+            return dataclasses.replace(
+                result, generation_error="slow down", model_calls=[failed_call("rate_limit")]
+            )
+        return result
+
+    runner.pipeline.answer_text = limited  # type: ignore[method-assign]
+    assert runner.answer(cases[0]).generation_error is None and len(calls) == 2
+
+
+def test_transient_judge_errors_are_retried(index_dir: Path, cases: list[EvalCase]) -> None:
+    runner, _, _ = run_evals.mock_runner(index_dir)
+    runner.wait_seconds = 0
+    answered = outcome(cases[0], summary="Give zinc.")
+    attempts: list[int] = []
+
+    class Flaky:
+        name = "flaky"
+
+        def judge(self, *_: Any) -> JudgeVerdict:
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise JudgeError("connection reset", transient=True)
+            return JudgeVerdict(
+                faithfulness=4, unsupported_claims=[], fact_points_covered=[], reason="ok"
+            )
+
+    runner.judge = Flaky()
+    assert runner.judge_outcome(cases[0], answered, ["Give zinc."]).faithfulness == 4
+    assert len(attempts) == 2
+
+
+def test_the_judge_classifies_provider_errors() -> None:
+    from app.services.llm import LLMError, SchemaEnforcementError
+
+    for error, transient in ((LLMError("reset"), True), (SchemaEnforcementError("bad"), False)):
+        judge = LLMJudge(MockLLMProvider([error]))
+        with pytest.raises(JudgeError) as caught:
+            judge.judge("q", ["a"], ["b"], [])
+        assert caught.value.transient is transient
+
+
+def test_drop_rates_count_only_cases_that_recorded_them(cases: list[EvalCase]) -> None:
+    by_id = {case.id: case for case in cases}
+    outcomes = [
+        outcome(cases[0], draft_statement_count=4, statements_removed=1),
+        outcome(cases[1], draft_statement_count=6, statements_removed=1),
+        outcome(cases[2]),  # an older report: not recorded
+        outcome(cases[3], translated_statement_count=5, translations_removed=1),
+    ]
+    metrics = compute_metrics(outcomes, by_id)
+    assert metrics.statements_dropped_by_verifier_rate == pytest.approx(2 / 10)
+    assert metrics.hausa_glossary_drop_rate == pytest.approx(1 / 5)
+    assert compute_metrics(outcomes[2:3], by_id).statements_dropped_by_verifier_rate is None
+
+
+def test_reliability_totals_every_recorded_call(cases: list[EvalCase]) -> None:
+    from evals.metrics import reliability
+
+    from app.schemas.telemetry import ModelCall
+
+    ok = ModelCall(
+        stage="draft",
+        provider="anthropic",
+        model="m",
+        effort="low",
+        stop_reason="end_turn",
+        latency_ms=10,
+        input_tokens=100,
+        output_tokens=50,
+        cache_read_input_tokens=7,
+        cache_creation_input_tokens=3,
+        schema_enforcement_failures=1,
+        attempts=2,
+    )
+    outcomes = [
+        outcome(cases[0], model_calls=[ok, failed_call("refusal")]),
+        outcome(cases[1], model_calls=[failed_call("api"), failed_call("schema")]),
+    ]
+    totals = reliability(outcomes)
+    assert totals is not None
+    assert (totals.model_calls, totals.failed_calls, totals.provider_refusals) == (4, 3, 1)
+    assert (totals.api_errors, totals.schema_enforcement_failures) == (1, 1)
+    assert (totals.total_input_tokens, totals.total_output_tokens) == (100, 50)
+    assert (totals.total_cache_read_tokens, totals.total_cache_write_tokens) == (7, 3)
+    assert reliability([outcome(cases[0])]) is None  # nothing recorded

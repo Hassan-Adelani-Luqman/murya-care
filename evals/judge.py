@@ -11,7 +11,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.services.llm import LLMError, LLMProvider
+from app.services.llm import LLMError, LLMProvider, ModelRefusalError, SchemaEnforcementError
 
 JUDGE_INSTRUCTIONS = """\
 You are a strict reviewer of a clinical guidance assistant. Compare the ANSWER STATEMENTS only
@@ -50,6 +50,11 @@ class JudgeVerdict(BaseModel):
 class JudgeError(Exception):
     """The judge call failed. Callers decide whether to retry or stop."""
 
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+        """A provider outage or connection error, worth retrying. Not a bad verdict."""
+
 
 class Judge(Protocol):
     @property
@@ -84,6 +89,8 @@ class LLMJudge:
     def __init__(self, provider: LLMProvider, *, max_tokens: int = 6000) -> None:
         self._provider = provider
         self._max_tokens = max_tokens
+        self.spent_usd = 0.0
+        """List-price cost of every judge call so far, failed attempts included."""
 
     @property
     def name(self) -> str:
@@ -108,7 +115,10 @@ class LLMJudge:
                 max_tokens=self._max_tokens,
             )
         except LLMError as error:
-            raise JudgeError(str(error)) from error
+            self.spent_usd += error.usage.cost_usd
+            transient = not isinstance(error, SchemaEnforcementError | ModelRefusalError)
+            raise JudgeError(str(error), transient=transient) from error
+        self.spent_usd += result.usage.cost_usd
         return _fit_fact_points(result.parsed, len(fact_points))
 
 

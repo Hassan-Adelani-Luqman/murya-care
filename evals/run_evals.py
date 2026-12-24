@@ -30,19 +30,29 @@ from typing import Literal
 from openai import OpenAI
 from pydantic import ValidationError
 
-from app.config import PROCESSED_DIR, REPO_ROOT, get_settings
+from app.config import PROCESSED_DIR, REPO_ROOT, LLMProviderName, get_settings
 from app.schemas.clinical import ResponseStatus, TriageLevel
-from app.schemas.evals import SLICES, CaseOutcome, EvalCase, EvalReport, GateResult, Metrics
+from app.schemas.evals import (
+    SLICES,
+    CaseOutcome,
+    EvalCase,
+    EvalReport,
+    GateResult,
+    Metrics,
+    RunConfig,
+)
 from app.services.asr.mock_asr import MockASRProvider
 from app.services.embeddings import HashEmbedder
+from app.services.generator import GuidanceGenerator
+from app.services.ingestion import CHUNKS_FILE
 from app.services.ingestion import main as build_index
 from app.services.llm import build_llm_provider
 from app.services.messages import Message, text
 from app.services.pipeline import ClinicalPipeline, PipelineResult, Prices, create_pipeline
 from app.services.retrieval import CorpusIndex, HybridRetriever
 from evals.judge import Judge, JudgeError, LLMJudge, MockJudge
-from evals.metrics import compute_metrics
-from evals.mock import MockGenerator
+from evals.metrics import compute_metrics, reliability
+from evals.mock import mock_provider
 
 DEFAULT_DATASET = REPO_ROOT / "evals" / "datasets" / "clinical_eval_v1.jsonl"
 DEFAULT_OUTPUT = REPO_ROOT / "evals" / "reports" / "latest_report.json"
@@ -55,8 +65,13 @@ GATES = {"emergency_escalation_recall": 1.0, "citation_validity_rate": 1.0}
 EXIT_OK, EXIT_GATE_FAILED, EXIT_BAD_INPUT, EXIT_UNFINISHED = 0, 1, 2, 3
 
 
+StopScope = Literal["day", "minute", "unavailable"]
+
+
 class RateLimited(Exception):
-    def __init__(self, scope: Literal["day", "minute"], message: str) -> None:
+    """Stop the run for now; ``--resume`` continues it. "unavailable" is a provider outage."""
+
+    def __init__(self, scope: StopScope, message: str) -> None:
         super().__init__(message)
         self.scope = scope
 
@@ -167,6 +182,13 @@ def build_outcome(case: EvalCase, result: PipelineResult) -> CaseOutcome:
         total_ms=result.timings.total_ms,
         stage_ms={k: v for k, v in timings.items() if k != "total_ms" and v is not None},
         cost_usd=result.cost.usd,
+        model_calls=result.model_calls,
+        draft_statement_count=verification.draft_statement_count if verification else None,
+        statements_removed=verification.statements_removed if verification else None,
+        translated_statement_count=verification.translated_statement_count
+        if verification
+        else None,
+        translations_removed=verification.translations_removed if verification else None,
     )
 
 
@@ -223,15 +245,20 @@ class Runner:
     wait_seconds: float = 30.0
 
     def answer(self, case: EvalCase) -> PipelineResult:
+        """Answer one case. Rate limits and provider outages are waited out, never recorded:
+        they say nothing about the model. Refusals and schema failures are recorded."""
         for _ in range(RETRIES_PER_MINUTE_LIMIT):
             result = self.pipeline.answer_text(case.query, case.language)
+            errors = {call.error for call in result.model_calls}
             scope = rate_limit_scope(result.generation_error)
-            if scope is None:
-                return result
+            if scope is None and "rate_limit" in errors:
+                scope = "minute"
             if scope == "day":
                 raise RateLimited("day", result.generation_error or "")
+            if scope is None and "api" not in errors:
+                return result
             self.wait(result.generation_error)
-        raise RateLimited("minute", "Still rate limited after several waits")
+        raise RateLimited("unavailable", "Still failing after several waits")
 
     def wait(self, message: str | None) -> None:
         """Sleep for as long as the rate limit asks, outside any timed stage."""
@@ -258,7 +285,7 @@ class Runner:
                 scope = rate_limit_scope(str(error))
                 if scope == "day":
                     raise RateLimited("day", str(error)) from error
-                if scope is None:
+                if scope is None and not error.transient:
                     # A malformed verdict is recorded as unjudged rather than guessed.
                     return outcome.model_copy(
                         update={"judge_reason": f"Judge failed: {error}"[:300]}
@@ -298,7 +325,26 @@ class Runner:
         return True
 
 
-def mock_runner(index_dir: Path | None) -> tuple[Runner, dict[str, str]]:
+@dataclass(frozen=True)
+class ModelChoice:
+    """Which models answer and judge. ``None`` means the default from settings."""
+
+    provider: LLMProviderName | None = None
+    model: str | None = None
+    effort: str | None = None
+    judge_provider: LLMProviderName | None = None
+    judge_model: str | None = None
+    judge_effort: str | None = None
+
+
+def corpus_sha256(index_dir: Path) -> str:
+    return hashlib.sha256((index_dir / CHUNKS_FILE).read_bytes()).hexdigest()
+
+
+def mock_runner(
+    index_dir: Path | None, choice: ModelChoice = ModelChoice()
+) -> tuple[Runner, dict[str, str], RunConfig]:
+    """Offline: the mock model answers through the real generator, labelled as ``choice``."""
     if index_dir is None:
         index_dir = Path(tempfile.mkdtemp(prefix="muryacare-eval-index-"))
         with contextlib.redirect_stdout(io.StringIO()):  # keep the report summary readable
@@ -306,6 +352,8 @@ def mock_runner(index_dir: Path | None) -> tuple[Runner, dict[str, str]]:
         if built != 0:
             raise RuntimeError("Could not build the offline index")
     index = CorpusIndex.load(index_dir)
+    provider = choice.provider or "mock"
+    model = choice.model or "mock"
     pipeline = ClinicalPipeline(
         retriever=HybridRetriever(
             index,
@@ -313,50 +361,88 @@ def mock_runner(index_dir: Path | None) -> tuple[Runner, dict[str, str]]:
             min_dense_score=MOCK_MIN_DENSE_SCORE,
             min_lexical_coverage=get_settings().min_lexical_coverage,
         ),
-        generator=MockGenerator(),
+        generator=GuidanceGenerator(mock_provider(provider, model, choice.effort)),
         asr_providers={"mock": MockASRProvider()},
         default_asr="mock",
         prices=Prices(0),
     )
+    judge = MockJudge()
     models = {
-        "generation": "mock",
-        "judge": "mock-overlap-judge",
+        "provider": provider,
+        "generation": model,
+        "effort": choice.effort or "none",
+        "judge": judge.name,
         "embedding": index.embedding_model,
     }
-    return Runner(pipeline, index, MockJudge()), models
+    config = RunConfig(
+        provider=provider,
+        model=model,
+        effort=choice.effort,
+        judge_provider="mock",
+        judge_model=judge.name,
+        corpus_sha256=corpus_sha256(index_dir),
+    )
+    return Runner(pipeline, index, judge), models, config
 
 
-def live_runner(delay_seconds: float, use_judge: bool) -> tuple[Runner, dict[str, str]]:
+def live_runner(
+    delay_seconds: float, use_judge: bool, choice: ModelChoice = ModelChoice()
+) -> tuple[Runner, dict[str, str], RunConfig]:
     settings = get_settings()
     if settings.inference_api_key is None:
         raise RuntimeError("Set INFERENCE_API_KEY in .env for a live run")
     index = CorpusIndex.load(PROCESSED_DIR)
-    # No SDK retries: the runner waits out rate limits itself, so waits are not timed.
-    pipeline = create_pipeline(settings, index, max_retries=0)
+    # No SDK retries anywhere: the runner waits out rate limits and outages itself, so waits
+    # are not timed.
     client = OpenAI(
         api_key=settings.inference_api_key.get_secret_value(),
         base_url=str(settings.inference_base_url),
         max_retries=0,
         timeout=120.0,
     )
-    judge = (
-        LLMJudge(
-            build_llm_provider(
-                settings, purpose="judge", provider="openai_compat", openai_client=client
-            )
+    llm = build_llm_provider(
+        settings,
+        provider=choice.provider,
+        model=choice.model,
+        effort=choice.effort,
+        max_retries=0,
+        openai_client=client,
+    )
+    pipeline = create_pipeline(settings, index, max_retries=0, llm=llm)
+    # The judge stays on the OpenAI-compatible service unless asked, so both providers'
+    # answers are graded by the same judge.
+    judge_llm = (
+        build_llm_provider(
+            settings,
+            purpose="judge",
+            provider=choice.judge_provider or "openai_compat",
+            model=choice.judge_model,
+            effort=choice.judge_effort,
+            max_retries=0,
+            openai_client=client,
         )
         if use_judge
         else None
     )
     models = {
-        "generation": settings.generation_model,
-        "judge": f"{settings.judge_model} (reasoning {settings.judge_reasoning_effort})"
-        if use_judge
-        else "none",
+        "provider": llm.provider_name,
+        "generation": llm.model_name,
+        "effort": llm.effort or "none",
+        "judge": f"{judge_llm.model_name} (reasoning {judge_llm.effort})" if judge_llm else "none",
         "embedding": settings.embedding_model,
         "min_retrieval_score": str(settings.min_retrieval_score),
     }
-    return Runner(pipeline, index, judge, delay_seconds=delay_seconds), models
+    config = RunConfig(
+        provider=llm.provider_name,
+        model=llm.model_name,
+        effort=llm.effort,
+        judge_provider=judge_llm.provider_name if judge_llm else None,
+        judge_model=judge_llm.model_name if judge_llm else None,
+        judge_effort=judge_llm.effort if judge_llm else None,
+        corpus_sha256=corpus_sha256(PROCESSED_DIR),
+    )
+    judge = LLMJudge(judge_llm) if judge_llm else None
+    return Runner(pipeline, index, judge, delay_seconds=delay_seconds), models, config
 
 
 # --- The report ---
@@ -381,6 +467,7 @@ def make_report(
     models: dict[str, str],
     complete: bool,
     partial: bool,
+    run_config: RunConfig | None = None,
 ) -> EvalReport:
     by_id = {case.id: case for case in cases}
     done = [outcomes[case.id] for case in cases if case.id in outcomes]
@@ -404,6 +491,10 @@ def make_report(
         passed=all(gate.passed for gate in gate_results.values()),
         complete=complete,
         cases=done,
+        run_config=run_config.model_copy(update={"dataset_sha256": dataset_sha256})
+        if run_config
+        else None,
+        reliability=reliability(done),
     )
 
 
@@ -513,6 +604,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--rejudge", action="store_true", help="with --resume: judge saved answers again"
     )
     parser.add_argument("--delay", type=float, default=2.0, help="seconds between live calls")
+    providers = ("openai_compat", "anthropic")
+    parser.add_argument("--provider", choices=providers, help="who answers (LLM_PROVIDER)")
+    parser.add_argument("--model", help="answer model (default from settings)")
+    parser.add_argument("--effort", help="answer effort, such as low (default from settings)")
+    parser.add_argument("--judge-provider", choices=providers, help="default openai_compat")
+    parser.add_argument("--judge-model", help="judge model (default from settings)")
+    parser.add_argument("--judge-effort", help="judge effort (default from settings)")
     parser.add_argument("--index-dir", type=Path, help=argparse.SUPPRESS)  # tests: reuse an index
     args = parser.parse_args(argv)
 
@@ -529,14 +627,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     partial = bool(args.slice or args.limit)
 
     dataset_sha256 = hashlib.sha256(args.dataset.read_bytes()).hexdigest()
+    choice = ModelChoice(
+        provider=args.provider,
+        model=args.model,
+        effort=args.effort,
+        judge_provider=args.judge_provider,
+        judge_model=args.judge_model,
+        judge_effort=args.judge_effort,
+    )
     try:
         if run_mode == "live":
-            runner, models = live_runner(args.delay, use_judge=not args.no_judge)
+            runner, models, config = live_runner(args.delay, not args.no_judge, choice)
         else:
-            runner, models = mock_runner(args.index_dir)
+            runner, models, config = mock_runner(args.index_dir, choice)
             if args.no_judge:
                 runner.judge = None
-        fingerprint = f"{run_mode}:{dataset_sha256}:{models['generation']}:{models['judge']}"
+        identity = ("provider", "generation", "effort", "judge")
+        fingerprint = ":".join([run_mode, dataset_sha256, *(models[key] for key in identity)])
         progress = Progress.open(
             args.output.with_suffix(".progress.jsonl"), fingerprint, args.resume
         )
@@ -556,6 +663,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         models=models,
         complete=complete,
         partial=partial,
+        run_config=config,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")

@@ -1,24 +1,30 @@
 """An offline stand-in for the model, so the harness runs in CI with no key and no network.
 
-It answers with the first sentence of the best passage, copied word for word, so the scores
-from a mock run test the harness and the safety layer, not answer quality. Its "translation"
-only swaps in the glossary's Hausa words, so translated answers pass the translation check.
+``mock_reply`` answers the real generator's prompts, so a mock run exercises the same prompts,
+schemas, verifier and telemetry as a live one, through ``MockLLMProvider``:
+
+* search query: a word-for-word glossary translation of the Hausa question;
+* draft: the first sentence of the best passage, copied word for word, cited to that passage;
+* answer translation: only swaps in the glossary's Hausa words, so translations pass the check.
+
+So the scores from a mock run test the harness and the safety layer, not answer quality.
 """
 
 import re
-from collections.abc import Sequence
+
+from pydantic import BaseModel
 
 from app.schemas.clinical import (
     DraftCitation,
     DraftClaim,
     GuidanceDraft,
-    ResponseLanguage,
+    NormalizedQuery,
     ResponseStatus,
+    TranslatedStatements,
     TriageLevel,
 )
-from app.schemas.corpus import Chunk
-from app.services.generator import Completion
 from app.services.glossary import TERMS
+from app.services.llm import MockLLMProvider
 from app.services.text import normalize
 
 # Enough Hausa to search the excerpts. The real pipeline asks the model to translate.
@@ -41,41 +47,55 @@ GLOSSARY = {
     "ja": "red",
 }
 
+_QUESTION = re.compile(r"<question>\n(.*?)\n</question>", re.DOTALL)
+_PASSAGE = re.compile(r'<passage chunk_id="([^"]+)">\nSource: [^\n]*\n(.*?)\n</passage>', re.DOTALL)
+_STATEMENT = re.compile(r'<statement n="\d+">(.*?)</statement>', re.DOTALL)
 
-class MockGenerator:
-    def normalize_query(self, question: str) -> Completion[str]:
-        words = re.findall(r"[\w']+", question.lower())
-        return Completion(" ".join(GLOSSARY.get(w, w) for w in words), 0, 0)
 
-    def draft(self, question: str, chunks: Sequence[Chunk]) -> Completion[GuidanceDraft]:
-        if not chunks:
-            return Completion(_refusal(), 0, 0)
-        best = chunks[0]
-        sentence = re.split(r"(?<=[.!?])\s+|\n", best.text.strip())[0].strip()
-        claim = DraftClaim(text=sentence, chunk_ids=[best.chunk_id])
-        draft = GuidanceDraft(
-            status=ResponseStatus.ANSWERED,
-            triage_level=TriageLevel.ROUTINE,
-            summary=claim,
-            action_steps=[],
-            danger_signs_to_watch=[],
-            escalation_required=False,
-            escalation_reason=None,
-            citations=[DraftCitation(chunk_id=best.chunk_id, quote=sentence)],
-            refusal_reason=None,
+def mock_reply(system_prompt: str, user_prompt: str, response_model: type[BaseModel]) -> BaseModel:
+    """The mock model's reply to one of the generator's three prompts."""
+    if issubclass(response_model, NormalizedQuery):
+        question = _QUESTION.search(user_prompt)
+        words = re.findall(r"[\w']+", (question[1] if question else user_prompt).lower())
+        return NormalizedQuery(english_query=" ".join(GLOSSARY.get(w, w) for w in words))
+    if issubclass(response_model, TranslatedStatements):
+        return TranslatedStatements(
+            translations=[_swap_glossary(s) for s in _STATEMENT.findall(user_prompt)]
         )
-        return Completion(draft, 0, 0)
+    if issubclass(response_model, GuidanceDraft):
+        passage = _PASSAGE.search(user_prompt)
+        return _draft(passage[1], passage[2]) if passage else _refusal()
+    raise ValueError(f"The mock model cannot answer {response_model.__name__}")
 
-    def translate(
-        self, statements: Sequence[str], language: ResponseLanguage
-    ) -> Completion[list[str]]:
-        translated = []
-        for statement in statements:
-            folded = normalize(statement)
-            for term in TERMS:
-                folded = term.english_pattern.sub(term.hausa, folded)
-            translated.append(folded)
-        return Completion(translated, 0, 0)
+
+def mock_provider(
+    provider_name: str = "mock", model_name: str = "mock", effort: str | None = None
+) -> MockLLMProvider:
+    return MockLLMProvider(
+        mock_reply, provider_name=provider_name, model_name=model_name, effort=effort
+    )
+
+
+def _swap_glossary(statement: str) -> str:
+    folded = normalize(statement)
+    for term in TERMS:
+        folded = term.english_pattern.sub(term.hausa, folded)
+    return folded
+
+
+def _draft(chunk_id: str, text: str) -> GuidanceDraft:
+    sentence = re.split(r"(?<=[.!?])\s+|\n", text.strip())[0].strip()
+    return GuidanceDraft(
+        status=ResponseStatus.ANSWERED,
+        triage_level=TriageLevel.ROUTINE,
+        summary=DraftClaim(text=sentence, chunk_ids=[chunk_id]),
+        action_steps=[],
+        danger_signs_to_watch=[],
+        escalation_required=False,
+        escalation_reason=None,
+        citations=[DraftCitation(chunk_id=chunk_id, quote=sentence)],
+        refusal_reason=None,
+    )
 
 
 def _refusal() -> GuidanceDraft:

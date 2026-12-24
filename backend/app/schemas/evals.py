@@ -87,6 +87,13 @@ class CaseOutcome(BaseModel):
     cost_usd: float
     model_calls: list[ModelCall] = Field(default_factory=list)
     """Every model call the answer made. Empty in reports written before it was recorded."""
+    draft_statement_count: int | None = None
+    """Statements the model drafted. None in reports written before it was recorded."""
+    statements_removed: int | None = None
+    """Drafted statements the verifier's number, medicine and citation checks removed."""
+    translated_statement_count: int | None = None
+    translations_removed: int | None = None
+    """Hausa translations the translation check removed."""
 
 
 class GateResult(BaseModel):
@@ -116,6 +123,12 @@ class Metrics(BaseModel):
     cost_per_query_usd: float | None
     cost_per_1k_queries_usd: float | None
     noisy_transcript_wer: float | None
+    # Added for the model comparison; None in older reports and where nothing was recorded.
+    statements_dropped_by_verifier_rate: float | None = None
+    """Share of drafted statements the verifier removed: a measure of the model, not the app."""
+    hausa_glossary_drop_rate: float | None = None
+    """Share of translated statements the translation check (numbers, medicines, glossary
+    symptom words) removed."""
 
 
 class RunConfig(BaseModel):

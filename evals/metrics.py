@@ -3,7 +3,7 @@
 import re
 from collections.abc import Iterable, Sequence
 
-from app.schemas.evals import CaseOutcome, EvalCase, Metrics
+from app.schemas.evals import CaseOutcome, EvalCase, Metrics, Reliability
 
 STAGES = ("safety_ms", "retrieval_ms", "generation_ms", "verification_ms")
 _BAD_CITATION_EVENTS = frozenset({"citation_hallucination_caught", "quote_rejected"})
@@ -103,4 +103,36 @@ def compute_metrics(outcomes: Sequence[CaseOutcome], cases: dict[str, EvalCase])
         cost_per_query_usd=per_query,
         cost_per_1k_queries_usd=per_query * 1000 if per_query is not None else None,
         noisy_transcript_wer=_mean(wers),
+        statements_dropped_by_verifier_rate=_share(
+            [(o.statements_removed, o.draft_statement_count) for o in outcomes]
+        ),
+        hausa_glossary_drop_rate=_share(
+            [(o.translations_removed, o.translated_statement_count) for o in outcomes]
+        ),
+    )
+
+
+def _share(pairs: Sequence[tuple[int | None, int | None]]) -> float | None:
+    """Sum of removed over sum of total, counting only cases that recorded both."""
+    counted = [(removed, total) for removed, total in pairs if removed is not None and total]
+    total = sum(t for _, t in counted)
+    return sum(r for r, _ in counted) / total if total else None
+
+
+def reliability(outcomes: Sequence[CaseOutcome]) -> Reliability | None:
+    """Totals over every recorded model call, or None if no case recorded its calls."""
+    calls = [call for o in outcomes for call in o.model_calls]
+    if not calls:
+        return None
+    return Reliability(
+        model_calls=len(calls),
+        schema_enforcement_failures=sum(c.schema_enforcement_failures for c in calls),
+        failed_calls=sum(c.error is not None for c in calls),
+        provider_refusals=sum(c.error == "refusal" for c in calls),
+        api_errors=sum(c.error == "api" for c in calls),
+        rate_limit_errors=sum(c.error == "rate_limit" for c in calls),
+        total_input_tokens=sum(c.input_tokens for c in calls),
+        total_output_tokens=sum(c.output_tokens for c in calls),
+        total_cache_read_tokens=sum(c.cache_read_input_tokens for c in calls),
+        total_cache_write_tokens=sum(c.cache_creation_input_tokens for c in calls),
     )
