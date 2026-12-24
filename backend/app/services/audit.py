@@ -21,7 +21,9 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    inspect,
     select,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -80,6 +82,9 @@ class QueryLog(Base):
     input_tokens: Mapped[int] = mapped_column(Integer)
     output_tokens: Mapped[int] = mapped_column(Integer)
     cost_usd: Mapped[float] = mapped_column(Float)
+    # Provider, model, effort, stop reason, tokens and cost of each model call. Never prompts
+    # or answers. Added after the first release, so older rows have none.
+    model_calls: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class FeedbackEntry(Base):
@@ -116,6 +121,19 @@ class AuditStore:
 
     def create_tables(self) -> None:
         Base.metadata.create_all(self._engine)
+        self._add_missing_columns()
+
+    def _add_missing_columns(self) -> None:
+        """Add columns introduced after a database was created. ``create_all`` never alters an
+        existing table, and every added column is nullable, so this is safe to run each start."""
+        existing = {column["name"] for column in inspect(self._engine).get_columns("query_logs")}
+        with self._engine.begin() as connection:
+            for column in QueryLog.__table__.columns:
+                if column.name not in existing:
+                    kind = column.type.compile(dialect=self._engine.dialect)
+                    connection.execute(
+                        text(f'ALTER TABLE query_logs ADD COLUMN "{column.name}" {kind}')
+                    )
 
     @contextmanager
     def _session(self) -> Iterator[Session]:
@@ -158,6 +176,7 @@ class AuditStore:
             input_tokens=result.cost.input_tokens,
             output_tokens=result.cost.output_tokens,
             cost_usd=result.cost.usd,
+            model_calls=[call.model_dump(mode="json") for call in result.model_calls],
         )
         with self._session() as session:
             session.add(entry)
