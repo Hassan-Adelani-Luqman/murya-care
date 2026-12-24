@@ -56,6 +56,8 @@ def test_identical_answers_differ_nowhere(runs: tuple[Path, Path]) -> None:
     assert report.overall["faithfulness_mean"].delta == 0
     assert report.overall["emergency_escalation_recall"].candidate == 1.0
     assert report.baseline.label == "openai/gpt-oss-120b (effort low)"
+    # Older and newer reports name the judge the same way, so a shared judge reads as shared.
+    assert report.baseline.judge_model == report.candidate.judge_model == "mock-overlap-judge"
     assert (report.candidate.provider, report.candidate.model) == ("anthropic", "claude-x")
     assert set(report.slices) == {c.slice for c in baseline.cases}
 
@@ -108,6 +110,9 @@ def test_case_diffs_name_what_differs_and_who_won(runs: tuple[Path, Path]) -> No
     diffs = {d.id: d for d in report.case_diffs}
 
     assert diffs[better].kinds == ["faithfulness"] and diffs[better].winner == "candidate"
+    original = next(c for c in baseline.cases if c.id == better)
+    assert diffs[better].language == original.language
+    assert diffs[better].candidate.response_language == original.response_language
     assert set(diffs[refused].kinds) == {"status", "verifier_drops"}
     assert diffs[refused].winner == "baseline"
     assert diffs[refused].candidate.verifier_drops == 2

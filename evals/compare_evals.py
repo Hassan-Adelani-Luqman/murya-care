@@ -133,7 +133,8 @@ def summarize(report: EvalReport, label: str | None) -> RunSummary:
         provider=config.provider if config else None,
         model=model,
         effort=effort,
-        judge_model=(config.judge_model if config else None) or report.models.get("judge"),
+        # The models entry names the judge and its effort the same way in every report.
+        judge_model=report.models.get("judge") or (config.judge_model if config else None),
         complete=report.complete,
         passed=report.passed,
         cases=report.metrics.cases,
@@ -145,6 +146,7 @@ def side(outcome: CaseOutcome) -> CaseSide:
         status=outcome.status,
         triage_level=outcome.triage_level,
         faithfulness=outcome.faithfulness,
+        response_language=outcome.response_language,
         summary=outcome.summary,
         action_steps=outcome.action_steps,
         danger_signs_to_watch=outcome.danger_signs_to_watch,
@@ -175,6 +177,7 @@ def diff_case(baseline: CaseOutcome, candidate: CaseOutcome) -> CaseDiff | None:
     return CaseDiff(
         id=baseline.id,
         slice=baseline.slice,
+        language=baseline.language,
         query=baseline.query,
         kinds=kinds,
         winner=winner,

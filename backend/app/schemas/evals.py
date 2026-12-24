@@ -220,6 +220,7 @@ class CaseSide(BaseModel):
     status: ResponseStatus
     triage_level: TriageLevel
     faithfulness: int | None
+    response_language: str = "en"
     summary: str
     action_steps: list[str]
     danger_signs_to_watch: list[str]
@@ -239,6 +240,8 @@ class CaseDiff(BaseModel):
 
     id: str
     slice: Slice
+    language: Literal["en", "ha"] = "en"
+    """The question's language."""
     query: str
     kinds: list[DiffKind]
     winner: Literal["baseline", "candidate", "tie"]
