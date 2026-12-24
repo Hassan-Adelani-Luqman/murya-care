@@ -41,6 +41,14 @@ These were agreed before Phase 1. Where this section and later text disagree, th
 * `compare_evals.py --audit-judge-provider anthropic` re-judges both answers of each divergent case and reports exact agreement, agreement within one point, mean difference and cost.
 * The Docker image now also carries `comparison_report.json` when it is committed.
 
+**Implementation notes (Phase 4, 2026-12-24):**
+* `/evals` loads the latest report and the comparison together and draws once both settle, so the tab bar never appears late and shifts the page. Without a comparison (API 404 and no bundled copy) there is no tab bar.
+* The tabs follow the ARIA tabs pattern (arrow keys, Home and End; only the selected tab is in the tab order).
+* The per-slice chart puts the baseline in categorical slot 1 (blue, the existing bar colour) and the candidate in slot 2 (orange: light `#f47230`, dark `#e76624`). The pair passes the palette validator in both modes; light orange is under 3:1 on white, so every bar's value is printed and a table repeats the numbers. On narrow screens the bars sit under the slice name.
+* Every change says "better" or "worse" in words beside its arrow, using each metric's direction (lower latency, cost, removals and false alarms are better).
+* Divergent cases carry the question's and each answer's language, so Hausa text is marked `lang="ha"`.
+* An axe-core scan of the comparison tab, with a case opened, finds no violations in light or dark mode. The one finding it made elsewhere, the "Demo only" banner sitting outside any landmark, is fixed: it is now a labelled `aside`.
+
 ---
 
 ## 1. Compliance & Policy Guardrails (Anthropic 2026 Usage Policy)
