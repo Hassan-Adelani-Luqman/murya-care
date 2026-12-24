@@ -552,6 +552,10 @@ def test_a_faithful_translation_passes(retrieved: list[Chunk]) -> None:
         ("Give ORS.", "A ba da ORS da paracetamol.", {"paracetamol"}),
         ("Give zinc.", "A ba da magani.", {"zinc"}),
         ("Watch for convulsions.", "A lura da tari.", {"convulsions", "cough"}),
+        # Still caught: an added sign, in either form of the verb.
+        ("Refer the child.", "A tura yaron idan yana amayar da komai.", {"vomiting"}),
+        # A known false alarm, kept because it fails safe: "first dose" written as "na 1".
+        ("Give the first dose now.", "A ba da kashi na 1 yanzu.", {"1"}),
     ],
 )
 def test_translation_mismatches_are_found(source: str, translation: str, details: set[str]) -> None:
@@ -577,6 +581,16 @@ def test_translation_mismatches_are_found(source: str, translation: str, details
         ("Ask about high blood pressure.", "A tambaya game da hawan jini."),
         ("Refer a child with blood in the stool.", "A tura yaro mai jini a bayan gida."),
         ("Fever with fast breathing.", "Zazzabi da saurin numfashi."),
+        # Correct Claude translations that the first glossary removed (benchmark, 2026-12-24).
+        ("Vomits everything: refer the child.", "Yana amayar da komai: a tura yaron asibiti."),
+        (
+            "Give at least 1/2 cup after each loose stool.",
+            "A ba da aƙalla kofi 1/2 bayan kowane bayan gida mai ruwa.",
+        ),
+        (
+            "Give oral antimalarial AL.",
+            "A ba da maganin zazzaɓin cizon sauro na sha AL.",
+        ),
     ],
 )
 def test_faithful_translations_pass(source: str, translation: str) -> None:

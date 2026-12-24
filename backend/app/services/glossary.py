@@ -42,12 +42,15 @@ def _term(english: str, hausa: str, english_pattern: str, hausa_pattern: str) ->
 
 
 TERMS: tuple[Term, ...] = (
-    _term("diarrhoea", "zawo", r"diarrh?o?ea\w*|loose stools?|watery stools?", r"zawo|gudawa"),
+    # Only the condition's name: "loose stool" is a description, translated word for word.
+    _term("diarrhoea", "zawo", r"diarrh?o?ea\w*", r"zawo|gudawa"),
     # "zazzaɓin cizon sauro" is malaria, so it does not count as fever on its own.
     _term("fever", "zazzaɓi", r"fever\w*|febrile", r"zazzabi\w*\b(?! cizon)"),
-    _term("malaria", "zazzaɓin cizon sauro", r"malaria\w*", r"cizon sauro"),
+    # "Antimalarial" is malaria too; its translation is "maganin zazzaɓin cizon sauro".
+    _term("malaria", "zazzaɓin cizon sauro", r"\w*malaria\w*", r"cizon sauro"),
     _term("cough", "tari", r"cough\w*", r"tari"),
-    _term("vomiting", "amai", r"vomit\w*", r"amai"),
+    # The verb takes other forms: "yana amayar da komai" is "vomits everything".
+    _term("vomiting", "amai", r"vomit\w*", r"amai|amay\w*"),
     _term("convulsions", "farfaɗiya", r"convuls\w*|seizures?", r"farfadiya|jijjiga"),
     _term("breathing", "numfashi", r"breath\w*", r"numfashi\w*"),
     _term("chest", "ƙirji", r"chest", r"kirji\w*"),
