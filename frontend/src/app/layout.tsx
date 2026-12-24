@@ -34,9 +34,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <SiteNav />
           </div>
         </header>
-        <p className="bg-urgent-bg px-4 py-2 text-center text-sm font-medium text-urgent-fg">
+        <aside
+          aria-label="Demo notice"
+          className="bg-urgent-bg px-4 py-2 text-center text-sm font-medium text-urgent-fg"
+        >
           Demo only: decision support, not a diagnosis. Do not use it for real patients.
-        </p>
+        </aside>
         <main id="main" className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6">
           {children}
         </main>
