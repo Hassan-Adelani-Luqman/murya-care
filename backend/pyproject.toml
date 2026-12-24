@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Grounded clinical guidance API for community health workers"
 requires-python = ">=3.11"
 dependencies = [
+    "anthropic>=2.3.0",
     "fastapi>=0.168",
     "fastembed>=0.10.0",
     "httpx>=0.29",

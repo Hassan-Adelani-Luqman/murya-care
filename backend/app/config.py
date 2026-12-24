@@ -15,6 +15,8 @@ MODEL_CACHE_DIR = REPO_ROOT / "data" / "models"
 
 ASRProviderName = Literal["whisper", "mms_kenlm", "mock"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
+LLMProviderName = Literal["openai_compat", "anthropic"]
+AnthropicEffort = Literal["low", "medium", "high", "xhigh", "max"]
 
 
 class Settings(BaseSettings):
@@ -40,6 +42,17 @@ class Settings(BaseSettings):
     # generator, so the judge thinks harder instead.
     judge_model: str = "openai/gpt-oss-120b"
     judge_reasoning_effort: ReasoningEffort | None = "high"
+
+    # Which service answers questions. Public traffic stays on the free OpenAI-compatible
+    # service, so visitors cannot spend paid Anthropic credit; Claude is for the benchmark.
+    llm_provider: LLMProviderName = "openai_compat"
+    # Leave the key unset to use the sign-in from `ant auth login`.
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str = "claude-sonnet-5-6"
+    anthropic_effort: AnthropicEffort = "low"
+    anthropic_judge_model: str = "claude-opus-5-6"
+    anthropic_judge_effort: AnthropicEffort = "medium"
+    anthropic_max_retries: int = Field(default=3, ge=0)
 
     # Runs locally through fastembed. Changing it means rebuilding the index.
     embedding_model: str = "BAAI/bge-small-en-v1.5"
