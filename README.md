@@ -215,8 +215,9 @@ cd frontend && npm run dev
 
 The app reads the API address from `NEXT_PUBLIC_API_URL` in `frontend/.env.local` (default
 `http://localhost:8000`), and the API must list the app's address in `ALLOWED_ORIGINS`.
-`/evals` shows the latest benchmark; if the API is down it uses the copy of
-`evals/reports/latest_report.json` bundled at build time.
+`/evals` shows the latest benchmark and, once `evals/reports/comparison_report.json` is
+committed, a "Model comparison" tab. If the API is down it uses the copies of those reports
+bundled at build time.
 
 Or run the API in Docker exactly as it is deployed, with the index and voices built in:
 

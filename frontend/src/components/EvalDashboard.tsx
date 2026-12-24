@@ -1,9 +1,16 @@
 "use client";
 
 import { CircleCheck, CircleX, Info, LoaderCircle, TriangleAlert } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { EvalComparison } from "@/components/EvalComparison";
 import { SliceChart, StageLatencyChart } from "@/components/EvalCharts";
-import { ApiError, getLatestReport, type LoadedReport } from "@/lib/api";
+import {
+  ApiError,
+  fetchEvalComparison,
+  getLatestReport,
+  type LoadedComparison,
+  type LoadedReport,
+} from "@/lib/api";
 import { SLICE_LABELS, formatMs, formatPercent, formatUsd, sliceLabel } from "@/lib/guidance";
 import { SLICES, type CaseOutcome, type EvalReport, type GateResult } from "@/lib/schemas";
 
@@ -17,24 +24,29 @@ const GATE_LABELS: Record<string, string> = {
   citation_validity_rate: "Citation validity",
 };
 
-/** Reviewer view of the latest benchmark run (GET /api/v1/evals/latest). */
+type View = "latest" | "comparison";
+
+/**
+ * Reviewer view of the benchmark: the latest run (GET /api/v1/evals/latest) and, when one has
+ * been published, a model comparison (GET /api/v1/evals/comparison) in a second tab.
+ */
 export function EvalDashboard() {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const [comparison, setComparison] = useState<LoadedComparison | null>(null);
+  const [view, setView] = useState<View>("latest");
 
   useEffect(() => {
     let active = true;
-    getLatestReport()
-      .then((loaded) => active && setState({ kind: "loaded", loaded }))
-      .catch((error: unknown) => {
-        if (!active) return;
-        const message =
-          error instanceof ApiError && error.status === 404
-            ? "No benchmark report has been published yet."
-            : error instanceof ApiError
-              ? error.message
-              : "The benchmark report could not be loaded.";
-        setState({ kind: "failed", message });
-      });
+    const latest: Promise<LoadState> = getLatestReport().then(
+      (loaded) => ({ kind: "loaded", loaded }),
+      (error: unknown) => ({ kind: "failed", message: failureMessage(error) }),
+    );
+    // Wait for both, so the tab bar never appears after the page has drawn and shifts it.
+    void Promise.all([latest, fetchEvalComparison()]).then(([next, compared]) => {
+      if (!active) return;
+      setComparison(compared);
+      setState(next);
+    });
     return () => {
       active = false;
     };
@@ -48,15 +60,106 @@ export function EvalDashboard() {
       </p>
     );
   }
-  if (state.kind === "failed") {
-    return (
+  const latest =
+    state.kind === "failed" ? (
       <p role="alert" className="flex items-start gap-2 rounded-md border-2 border-emergency-border bg-emergency-bg p-3 text-emergency-fg">
         <TriangleAlert aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
         {state.message}
       </p>
+    ) : (
+      <Report report={state.loaded.report} source={state.loaded.source} />
     );
+  if (!comparison) return latest;
+  return (
+    <Tabs
+      view={view}
+      onChange={setView}
+      comparisonLabel={`Model comparison (${comparison.report.candidate.label} vs ${comparison.report.baseline.label})`}
+      latest={latest}
+      comparison={<EvalComparison loaded={comparison} />}
+    />
+  );
+}
+
+function failureMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 404) {
+    return "No benchmark report has been published yet.";
   }
-  return <Report report={state.loaded.report} source={state.loaded.source} />;
+  return error instanceof ApiError ? error.message : "The benchmark report could not be loaded.";
+}
+
+const VIEWS: readonly View[] = ["latest", "comparison"];
+
+/** ARIA tabs: arrow keys, Home and End move between tabs; only the chosen tab is in the tab order. */
+function Tabs({
+  view,
+  onChange,
+  comparisonLabel,
+  latest,
+  comparison,
+}: {
+  view: View;
+  onChange: (view: View) => void;
+  comparisonLabel: string;
+  latest: React.ReactNode;
+  comparison: React.ReactNode;
+}) {
+  const id = useId();
+  const tabs = useRef<Partial<Record<View, HTMLButtonElement | null>>>({});
+  const labels: Record<View, string> = { latest: "Latest run", comparison: comparisonLabel };
+
+  function onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+    const index = VIEWS.indexOf(view);
+    const next =
+      event.key === "ArrowRight"
+        ? VIEWS[(index + 1) % VIEWS.length]
+        : event.key === "ArrowLeft"
+          ? VIEWS[(index - 1 + VIEWS.length) % VIEWS.length]
+          : event.key === "Home"
+            ? VIEWS[0]
+            : event.key === "End"
+              ? VIEWS[VIEWS.length - 1]
+              : null;
+    if (!next) return;
+    event.preventDefault();
+    onChange(next);
+    tabs.current[next]?.focus();
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div role="tablist" aria-label="Benchmark views" className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1">
+        {VIEWS.map((name) => (
+          <button
+            key={name}
+            ref={(element) => {
+              tabs.current[name] = element;
+            }}
+            type="button"
+            role="tab"
+            id={`${id}-${name}-tab`}
+            aria-selected={view === name}
+            aria-controls={`${id}-${name}-panel`}
+            tabIndex={view === name ? 0 : -1}
+            onClick={() => onChange(name)}
+            onKeyDown={onKeyDown}
+            className="min-h-11 flex-1 rounded-md px-4 text-sm font-semibold text-muted aria-selected:bg-accent aria-selected:text-accent-contrast focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            {labels[name]}
+          </button>
+        ))}
+      </div>
+      <div
+        role="tabpanel"
+        id={`${id}-${view}-panel`}
+        aria-labelledby={`${id}-${view}-tab`}
+        tabIndex={0}
+        className="focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-accent"
+      >
+        {view === "latest" ? latest : comparison}
+      </div>
+    </div>
+  );
 }
 
 function Report({ report, source }: { report: EvalReport; source: LoadedReport["source"] }) {

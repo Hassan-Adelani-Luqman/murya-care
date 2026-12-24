@@ -15,6 +15,9 @@
   --accent-soft: #e6f0fc;
   --highlight: #fff1b8;
   --chart-bar: #257de0;
+  /* Categorical slot 2, for a second series beside chart-bar (slot 1). Validated for
+     adjacent bars in both modes; light orange is under 3:1, so values are always printed. */
+  --chart-series-2: #f47230;
 
   --emergency-bg: #fde8e8;
   --emergency-fg: #8a1c1c;
@@ -42,6 +45,7 @@
     --accent-soft: #14263d;
     --highlight: #5a4a00;
     --chart-bar: #338ced;
+    --chart-series-2: #e76624;
 
     --emergency-bg: #3a1414;
     --emergency-fg: #ffc9c9;
@@ -69,6 +73,7 @@
   --color-accent-soft: var(--accent-soft);
   --color-highlight: var(--highlight);
   --color-chart-bar: var(--chart-bar);
+  --color-chart-series-2: var(--chart-series-2);
   --color-emergency-bg: var(--emergency-bg);
   --color-emergency-fg: var(--emergency-fg);
   --color-emergency-border: var(--emergency-border);

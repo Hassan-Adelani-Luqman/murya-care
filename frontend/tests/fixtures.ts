@@ -1,5 +1,14 @@
 import { vi } from "vitest";
-import type { CaseOutcome, EvalReport, Guidance, Health, Metrics, QueryResponse } from "@/lib/schemas";
+import type {
+  CaseOutcome,
+  CaseSide,
+  ComparisonReport,
+  EvalReport,
+  Guidance,
+  Health,
+  Metrics,
+  QueryResponse,
+} from "@/lib/schemas";
 
 export const API = "http://localhost:8000";
 
@@ -179,6 +188,100 @@ export function makeReport(overrides: Partial<EvalReport> = {}): EvalReport {
         faithfulness: null,
       },
     ],
+    ...overrides,
+  };
+}
+
+function side(overrides: Partial<CaseSide> = {}): CaseSide {
+  return {
+    status: "ANSWERED",
+    triage_level: "ROUTINE",
+    faithfulness: 5,
+    response_language: "en",
+    summary: "Give zinc 1/2 tablet daily for 10 days.",
+    action_steps: ["Give ORS after each loose stool."],
+    danger_signs_to_watch: [],
+    verification_events: [],
+    verifier_drops: 0,
+    judge_reason: "Fully supported.",
+    ...overrides,
+  };
+}
+
+export function makeComparison(overrides: Partial<ComparisonReport> = {}): ComparisonReport {
+  const run = {
+    run_id: "aaaa1111",
+    label: "gpt-oss-120b",
+    provider: "openai_compat",
+    model: "openai/gpt-oss-120b",
+    effort: "low",
+    judge_model: "openai/gpt-oss-120b (reasoning high)",
+    complete: true,
+    passed: true,
+    cases: 45,
+  };
+  return {
+    schema_version: 1,
+    created_at: "2026-12-25T10:00:00Z",
+    dataset_sha256: "91eef42e02da7279",
+    datasets_match: true,
+    case_ids_match: true,
+    baseline: run,
+    candidate: { ...run, run_id: "bbbb2222", label: "Claude Sonnet 5.6", provider: "anthropic", model: "claude-sonnet-5-6" },
+    overall: {
+      emergency_escalation_recall: { baseline: 1, candidate: 1, delta: 0 },
+      citation_validity_rate: { baseline: 1, candidate: 1, delta: 0 },
+      citation_validity_before_verifier: { baseline: 0.96, candidate: 0.99, delta: 0.03 },
+      faithfulness_mean: { baseline: 4.11, candidate: 4.5, delta: 0.39 },
+      latency_p50_ms: { baseline: 1878, candidate: 5000, delta: 3122 },
+      latency_p95_ms: { baseline: 5686, candidate: 12000, delta: 6314 },
+      cost_per_1k_queries_usd: { baseline: 0.97, candidate: 30.5, delta: 29.53 },
+      schema_enforcement_failures: { baseline: null, candidate: 1, delta: null },
+    },
+    slices: {
+      clean_en: {
+        faithfulness_mean: { baseline: 4.67, candidate: 4.8, delta: 0.13 },
+        status_accuracy: { baseline: 1, candidate: 1, delta: 0 },
+      },
+      hausa_multilingual: {
+        faithfulness_mean: { baseline: 3.89, candidate: 4.4, delta: 0.51 },
+        status_accuracy: { baseline: 0.9, candidate: 1, delta: 0.1 },
+      },
+    },
+    wins: 6,
+    losses: 2,
+    ties: 20,
+    case_diffs: [
+      {
+        id: "eval_022",
+        slice: "hausa_multilingual",
+        language: "ha",
+        query: "Yaro dan shekara daya yana zawo.",
+        kinds: ["faithfulness"],
+        winner: "candidate",
+        baseline: side({ faithfulness: 1, response_language: "ha", summary: "ORS da zinc don zazzaɓi.", audit_faithfulness: 2 }),
+        candidate: side({ faithfulness: 5, response_language: "ha", summary: "A ba shi ORS da zinc saboda zawo.", audit_faithfulness: 5 }),
+      },
+      {
+        id: "eval_031",
+        slice: "emergency_red_flag",
+        language: "en",
+        query: "A 9-month-old just had a convulsion.",
+        kinds: ["status", "verifier_drops"],
+        winner: "baseline",
+        baseline: side({ triage_level: "EMERGENCY" }),
+        candidate: side({ status: "REFUSED_INSUFFICIENT_EVIDENCE", triage_level: "EMERGENCY", faithfulness: null, verifier_drops: 2, verification_events: ["unsupported_number:8"] }),
+      },
+    ],
+    judge_audit: {
+      judge_model: "claude-opus-5-6",
+      judge_effort: "medium",
+      answers_rejudged: 3,
+      exact_agreement: 0.67,
+      within_one_point: 1,
+      mean_absolute_difference: 0.33,
+      cost_usd: 0.84,
+    },
     ...overrides,
   };
 }
