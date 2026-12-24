@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import {
+  comparisonReportSchema,
   errorResponseSchema,
   evalReportSchema,
   feedbackResponseSchema,
@@ -11,6 +12,7 @@ import {
   healthSchema,
   queryResponseSchema,
   voiceQueryResponseSchema,
+  type ComparisonReport,
   type EvalReport,
   type GuidelinePassage,
   type Health,
@@ -26,6 +28,8 @@ export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhos
 
 /** Bundled copy of evals/reports/latest_report.json, used when the API is asleep. */
 export const FALLBACK_REPORT_PATH = "/fallback_report.json";
+/** Bundled copy of evals/reports/comparison_report.json, when one has been committed. */
+export const FALLBACK_COMPARISON_PATH = "/fallback_comparison.json";
 
 export const MAX_QUESTION_CHARS = 1000;
 export const MAX_FEEDBACK_COMMENT_CHARS = 500;
@@ -208,6 +212,32 @@ export async function getLatestReport(): Promise<LoadedReport> {
       return { report: await parseJson(response, evalReportSchema), source: "bundled" };
     } catch {
       throw apiError;
+    }
+  }
+}
+
+export interface LoadedComparison {
+  report: ComparisonReport;
+  source: "api" | "bundled";
+}
+
+/**
+ * The model comparison from the API, else the bundled copy, else null. It never throws:
+ * no comparison simply means the comparison tab is not shown.
+ */
+export async function fetchEvalComparison(): Promise<LoadedComparison | null> {
+  try {
+    const response = await send("/api/v1/evals/comparison", { method: "GET" }, TIMEOUTS_MS.read);
+    return { report: await parseJson(response, comparisonReportSchema), source: "api" };
+  } catch {
+    try {
+      const response = await fetch(FALLBACK_COMPARISON_PATH, {
+        signal: AbortSignal.timeout(TIMEOUTS_MS.read),
+      });
+      if (!response.ok) return null;
+      return { report: await parseJson(response, comparisonReportSchema), source: "bundled" };
+    } catch {
+      return null;
     }
   }
 }

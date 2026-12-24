@@ -259,3 +259,81 @@ export const evalReportSchema = z.object({
   cases: z.array(caseOutcomeSchema),
 });
 export type EvalReport = z.infer<typeof evalReportSchema>;
+
+// --- Head-to-head comparison of two runs (GET /api/v1/evals/comparison) ---
+
+export const metricDeltaSchema = z.object({
+  baseline: z.number().nullable(),
+  candidate: z.number().nullable(),
+  delta: z.number().nullable(),
+});
+export type MetricDelta = z.infer<typeof metricDeltaSchema>;
+
+export const runSummarySchema = z.object({
+  run_id: z.string(),
+  label: z.string(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+  judge_model: z.string().nullable(),
+  complete: z.boolean(),
+  passed: z.boolean(),
+  cases: z.number(),
+});
+export type RunSummary = z.infer<typeof runSummarySchema>;
+
+export const caseSideSchema = z.object({
+  status: responseStatusSchema,
+  triage_level: triageLevelSchema,
+  faithfulness: z.number().int().min(1).max(5).nullable(),
+  response_language: z.string().optional(),
+  summary: z.string(),
+  action_steps: z.array(z.string()),
+  danger_signs_to_watch: z.array(z.string()),
+  verification_events: z.array(z.string()),
+  verifier_drops: z.number(),
+  judge_reason: z.string().nullable(),
+  audit_faithfulness: z.number().int().min(1).max(5).nullable().optional(),
+});
+export type CaseSide = z.infer<typeof caseSideSchema>;
+
+export const caseDiffSchema = z.object({
+  id: z.string(),
+  slice: sliceSchema,
+  language: languageSchema.optional(),
+  query: z.string(),
+  kinds: z.array(z.enum(["faithfulness", "status", "triage", "verifier_drops"])),
+  winner: z.enum(["baseline", "candidate", "tie"]),
+  baseline: caseSideSchema,
+  candidate: caseSideSchema,
+});
+export type CaseDiff = z.infer<typeof caseDiffSchema>;
+
+export const judgeAuditSchema = z.object({
+  judge_model: z.string(),
+  judge_effort: z.string().nullable(),
+  answers_rejudged: z.number(),
+  exact_agreement: z.number().nullable(),
+  within_one_point: z.number().nullable(),
+  mean_absolute_difference: z.number().nullable(),
+  cost_usd: z.number(),
+});
+export type JudgeAudit = z.infer<typeof judgeAuditSchema>;
+
+export const comparisonReportSchema = z.object({
+  schema_version: z.literal(1),
+  created_at: z.string(),
+  dataset_sha256: z.string(),
+  datasets_match: z.boolean(),
+  case_ids_match: z.boolean(),
+  baseline: runSummarySchema,
+  candidate: runSummarySchema,
+  overall: z.record(z.string(), metricDeltaSchema),
+  slices: z.record(z.string(), z.record(z.string(), metricDeltaSchema)),
+  wins: z.number(),
+  losses: z.number(),
+  ties: z.number(),
+  case_diffs: z.array(caseDiffSchema),
+  judge_audit: judgeAuditSchema.nullable().optional(),
+});
+export type ComparisonReport = z.infer<typeof comparisonReportSchema>;
