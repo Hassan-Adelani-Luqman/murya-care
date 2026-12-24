@@ -36,6 +36,7 @@ from app.schemas.evals import SLICES, CaseOutcome, EvalCase, EvalReport, GateRes
 from app.services.asr.mock_asr import MockASRProvider
 from app.services.embeddings import HashEmbedder
 from app.services.ingestion import main as build_index
+from app.services.llm import build_llm_provider
 from app.services.messages import Message, text
 from app.services.pipeline import ClinicalPipeline, PipelineResult, Prices, create_pipeline
 from app.services.retrieval import CorpusIndex, HybridRetriever
@@ -315,7 +316,7 @@ def mock_runner(index_dir: Path | None) -> tuple[Runner, dict[str, str]]:
         generator=MockGenerator(),
         asr_providers={"mock": MockASRProvider()},
         default_asr="mock",
-        prices=Prices(0, 0, 0),
+        prices=Prices(0),
     )
     models = {
         "generation": "mock",
@@ -339,7 +340,11 @@ def live_runner(delay_seconds: float, use_judge: bool) -> tuple[Runner, dict[str
         timeout=120.0,
     )
     judge = (
-        LLMJudge(client, settings.judge_model, settings.judge_reasoning_effort)
+        LLMJudge(
+            build_llm_provider(
+                settings, purpose="judge", provider="openai_compat", openai_client=client
+            )
+        )
         if use_judge
         else None
     )

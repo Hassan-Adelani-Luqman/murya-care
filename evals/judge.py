@@ -9,10 +9,9 @@ import re
 from collections.abc import Sequence
 from typing import Literal, Protocol
 
-from openai import OpenAI, OpenAIError, omit
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.config import ReasoningEffort
+from app.services.llm import LLMError, LLMProvider
 
 JUDGE_INSTRUCTIONS = """\
 You are a strict reviewer of a clinical guidance assistant. Compare the ANSWER STATEMENTS only
@@ -80,16 +79,19 @@ def judge_prompt(
 
 
 class LLMJudge:
-    def __init__(
-        self, client: OpenAI, model: str, reasoning_effort: ReasoningEffort | None = "high"
-    ) -> None:
-        self._client = client
-        self._model = model
-        self._reasoning_effort = reasoning_effort
+    """Judges through any ``LLMProvider``, so Groq and Claude grade with the same rubric."""
+
+    def __init__(self, provider: LLMProvider, *, max_tokens: int = 6000) -> None:
+        self._provider = provider
+        self._max_tokens = max_tokens
 
     @property
     def name(self) -> str:
-        return self._model
+        return self._provider.model_name
+
+    @property
+    def provider(self) -> LLMProvider:
+        return self._provider
 
     def judge(
         self,
@@ -99,26 +101,15 @@ class LLMJudge:
         fact_points: Sequence[str],
     ) -> JudgeVerdict:
         try:
-            response = self._client.chat.completions.parse(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": JUDGE_INSTRUCTIONS},
-                    {
-                        "role": "user",
-                        "content": judge_prompt(question, statements, sources, fact_points),
-                    },
-                ],
-                response_format=JudgeVerdict,
-                reasoning_effort=self._reasoning_effort or omit,
-                max_completion_tokens=6000,
+            result = self._provider.parse_structured(
+                system_prompt=JUDGE_INSTRUCTIONS,
+                user_prompt=judge_prompt(question, statements, sources, fact_points),
+                response_model=JudgeVerdict,
+                max_tokens=self._max_tokens,
             )
-        except (OpenAIError, ValidationError) as error:
+        except LLMError as error:
             raise JudgeError(str(error)) from error
-        message = response.choices[0].message if response.choices else None
-        if message is None or message.parsed is None:
-            raise JudgeError("The judge returned no verdict")
-        verdict = message.parsed
-        return _fit_fact_points(verdict, len(fact_points))
+        return _fit_fact_points(result.parsed, len(fact_points))
 
 
 def _fit_fact_points(verdict: JudgeVerdict, count: int) -> JudgeVerdict:

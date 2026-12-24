@@ -25,6 +25,7 @@ from openai import OpenAI
 from app.config import REPO_ROOT
 from app.schemas.corpus import Chunk
 from app.schemas.evals import CaseOutcome, EvalCase, EvalReport
+from app.services.llm import MockLLMProvider, OpenAICompatProvider
 from app.services.pipeline import PipelineResult
 from app.services.safety import detect_prompt_injection, detect_red_flags
 
@@ -271,13 +272,14 @@ class FakeParse:
         if isinstance(self.outcome, Exception):
             raise self.outcome
         message = SimpleNamespace(parsed=self.outcome, refusal=None)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        choice = SimpleNamespace(message=message, finish_reason="stop")
+        return SimpleNamespace(choices=[choice], usage=None)
 
 
 def llm_judge(outcome: object) -> tuple[LLMJudge, FakeParse]:
     fake = FakeParse(outcome)
     client = cast(OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=fake)))
-    return LLMJudge(client, "judge-model", "high"), fake
+    return LLMJudge(OpenAICompatProvider(client, "judge-model", effort="high")), fake
 
 
 def test_the_llm_judge_sends_the_rubric_and_fits_fact_points() -> None:
@@ -288,19 +290,32 @@ def test_the_llm_judge_sends_the_rubric_and_fits_fact_points() -> None:
     result = judge.judge("q", ["Give zinc."], ["Give zinc supplement."], ["a", "b", "c"])
     assert result.fact_points_covered == [True, False, False]
     call = fake.calls[0]
+    assert judge.name == "judge-model"
     assert call["model"] == "judge-model" and call["reasoning_effort"] == "high"
+    assert call["max_completion_tokens"] == 6000
     assert call["response_format"] is JudgeVerdict
     assert "Score faithfulness from 1 to 5" in call["messages"][0]["content"]
     assert "<question>\nq\n</question>" in call["messages"][1]["content"]
 
 
-@pytest.mark.parametrize("outcome", [RuntimeError("unexpected"), None])
-def test_llm_judge_failures(outcome: object) -> None:
+@pytest.mark.parametrize("rate_limited", [True, False])
+def test_llm_judge_failures(rate_limited: bool) -> None:
     from openai import OpenAIError
 
-    judge, _ = llm_judge(OpenAIError("429 Rate limit") if outcome else None)
-    with pytest.raises(JudgeError):
+    judge, _ = llm_judge(OpenAIError("429 Rate limit") if rate_limited else None)
+    with pytest.raises(JudgeError, match="429" if rate_limited else "no usable answer"):
         judge.judge("q", ["a"], ["b"], [])
+
+
+def test_the_judge_works_through_any_provider() -> None:
+    verdict = JudgeVerdict(
+        faithfulness=5, unsupported_claims=[], fact_points_covered=[], reason="ok"
+    )
+    claude = MockLLMProvider([verdict], provider_name="anthropic", model_name="claude-opus-5-6")
+    judge = LLMJudge(claude)
+    assert judge.judge("q", ["a"], ["b"], []).faithfulness == 5
+    assert judge.name == "claude-opus-5-6"
+    assert claude.calls[0].max_tokens == 6000
 
 
 # --- The runner ---
@@ -540,3 +555,17 @@ def test_judge_rate_limits_and_failures(index_dir: Path, cases: list[EvalCase]) 
     judged = runner.judge_outcome(cases[0], answered, ["Give zinc."])
     assert judged.faithfulness is None and judged.judge_reason is not None
     assert isinstance(runner, Runner)
+
+
+def test_reports_written_before_run_config_still_load() -> None:
+    from app.config import REPO_ROOT
+    from app.schemas.evals import EvalReport, Reliability, RunConfig
+
+    committed = REPO_ROOT / "evals" / "reports" / "latest_report.json"
+    report = EvalReport.model_validate_json(committed.read_bytes())
+    assert report.run_config is None and report.reliability is None
+    assert all(case.model_calls == [] for case in report.cases)
+    upgraded = report.model_copy(
+        update={"run_config": RunConfig(provider="openai_compat"), "reliability": Reliability()}
+    )
+    assert EvalReport.model_validate_json(upgraded.model_dump_json()) == upgraded

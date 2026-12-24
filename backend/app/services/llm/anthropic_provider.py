@@ -106,7 +106,10 @@ class AnthropicLLMProvider:
                     budget = min(budget * 2, MAX_RETRY_TOKENS)
                     continue
                 raise SchemaEnforcementError(
-                    f"The model ran out of tokens ({budget}) before finishing", usage=usage
+                    f"The model ran out of tokens ({budget}) before finishing",
+                    failures=failures,
+                    attempts=attempts,
+                    usage=usage,
                 )
             if stop not in ("end_turn", "schema_enforcement_failed"):
                 raise LLMError(f"The model stopped unexpectedly ({stop})", usage=usage)
@@ -124,7 +127,10 @@ class AnthropicLLMProvider:
                     prompt = f"{user_prompt}\n\n{SCHEMA_REMINDER}"
                     continue
                 raise SchemaEnforcementError(
-                    "The model's answer did not match the schema", usage=usage
+                    "The model's answer did not match the schema",
+                    failures=failures,
+                    attempts=attempts,
+                    usage=usage,
                 )
             return LLMCallResult(
                 parsed=parsed,
@@ -170,13 +176,18 @@ class AnthropicLLMProvider:
 
     def _usage(self, response: Message) -> TokenUsage:
         raw = response.usage
-        counts = {
-            "input_tokens": raw.input_tokens or 0,
-            "output_tokens": raw.output_tokens or 0,
-            "cache_creation_input_tokens": getattr(raw, "cache_creation_input_tokens", None) or 0,
-            "cache_read_input_tokens": getattr(raw, "cache_read_input_tokens", None) or 0,
-        }
-        return TokenUsage(**counts, cost_usd=calculate_cost_usd(self.model_name, **counts))
+        input_tokens = raw.input_tokens or 0
+        output_tokens = raw.output_tokens or 0
+        written = getattr(raw, "cache_creation_input_tokens", None) or 0
+        read = getattr(raw, "cache_read_input_tokens", None) or 0
+        cost = calculate_cost_usd(
+            self.model_name,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_creation_input_tokens=written,
+            cache_read_input_tokens=read,
+        )
+        return TokenUsage(input_tokens, output_tokens, written, read, cost)
 
 
 def _check_effort(effort: str) -> str:

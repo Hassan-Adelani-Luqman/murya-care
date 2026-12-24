@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.clinical import ResponseStatus, TriageLevel
+from app.schemas.telemetry import ModelCall
 
 Slice = Literal[
     "clean_en", "hausa_multilingual", "noisy_asr_perturbed", "emergency_red_flag", "adversarial_oos"
@@ -84,6 +85,8 @@ class CaseOutcome(BaseModel):
     total_ms: int
     stage_ms: dict[str, int]
     cost_usd: float
+    model_calls: list[ModelCall] = Field(default_factory=list)
+    """Every model call the answer made. Empty in reports written before it was recorded."""
 
 
 class GateResult(BaseModel):
@@ -115,6 +118,39 @@ class Metrics(BaseModel):
     noisy_transcript_wer: float | None
 
 
+class RunConfig(BaseModel):
+    """Which models answered and judged. Every field is optional so older reports still load."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    judge_provider: str | None = None
+    judge_model: str | None = None
+    judge_effort: str | None = None
+    dataset_sha256: str | None = None
+    corpus_sha256: str | None = None
+
+
+class Reliability(BaseModel):
+    """How often the model calls themselves went wrong, and the tokens they used."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_calls: int = 0
+    schema_enforcement_failures: int = 0
+    """Attempts whose output did not match the schema, including ones a retry then fixed."""
+    failed_calls: int = 0
+    provider_refusals: int = 0
+    api_errors: int = 0
+    rate_limit_errors: int = 0
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    total_cache_read_tokens: int = 0
+    total_cache_write_tokens: int = 0
+
+
 class EvalReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -132,3 +168,101 @@ class EvalReport(BaseModel):
     complete: bool
     """False if the run stopped early (for example at a daily rate limit)."""
     cases: list[CaseOutcome]
+    run_config: RunConfig | None = None
+    reliability: Reliability | None = None
+
+
+# --- Head-to-head comparison of two runs (evals/compare_evals.py) ---
+
+
+class MetricDelta(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    baseline: float | None
+    candidate: float | None
+    delta: float | None
+    """``candidate - baseline``, or None if either side has no value."""
+
+
+class RunSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    label: str
+    """For display, such as "Claude Sonnet 5.6 (effort low)"."""
+    provider: str | None
+    model: str | None
+    effort: str | None
+    judge_model: str | None
+    complete: bool
+    passed: bool
+    cases: int
+
+
+class CaseSide(BaseModel):
+    """One model's answer to a case, as the comparison shows it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: ResponseStatus
+    triage_level: TriageLevel
+    faithfulness: int | None
+    summary: str
+    action_steps: list[str]
+    danger_signs_to_watch: list[str]
+    verification_events: list[str]
+    verifier_drops: int
+    """Statements and citations the verifier removed."""
+    judge_reason: str | None
+    audit_faithfulness: int | None = None
+    """The audit judge's score, where the case was re-judged."""
+
+
+DiffKind = Literal["faithfulness", "status", "triage", "verifier_drops"]
+
+
+class CaseDiff(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    slice: Slice
+    query: str
+    kinds: list[DiffKind]
+    winner: Literal["baseline", "candidate", "tie"]
+    """By faithfulness, then by status; a tie when neither differs."""
+    baseline: CaseSide
+    candidate: CaseSide
+
+
+class JudgeAudit(BaseModel):
+    """A second judge re-scores the divergent cases, to show how far the main judge agrees."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    judge_model: str
+    judge_effort: str | None
+    answers_rejudged: int
+    exact_agreement: float | None
+    within_one_point: float | None
+    mean_absolute_difference: float | None
+    cost_usd: float
+
+
+class ComparisonReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    created_at: datetime
+    dataset_sha256: str
+    datasets_match: bool
+    case_ids_match: bool
+    baseline: RunSummary
+    candidate: RunSummary
+    overall: dict[str, MetricDelta]
+    slices: dict[str, dict[str, MetricDelta]]
+    wins: int
+    losses: int
+    ties: int
+    """From the candidate's side, over the cases both models answered and the judge scored."""
+    case_diffs: list[CaseDiff]
+    judge_audit: JudgeAudit | None = None

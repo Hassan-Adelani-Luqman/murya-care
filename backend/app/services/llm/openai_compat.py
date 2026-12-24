@@ -29,7 +29,7 @@ from app.services.llm.base import (
     SchemaEnforcementError,
     TokenUsage,
 )
-from app.services.llm.pricing import calculate_cost_usd
+from app.services.llm.pricing import Rates, calculate_cost_usd
 
 EFFORTS: Final[frozenset[str]] = frozenset(get_args(ReasoningEffort))
 
@@ -44,9 +44,12 @@ class OpenAICompatProvider:
         *,
         effort: ReasoningEffort | None = None,
         max_tokens: int = 3000,
+        default_rates: Rates | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._client = client
+        # Prices for a model missing from the price table (GENERATION_USD_* settings).
+        self._default_rates = default_rates
         self.model_name = model
         self.effort: str | None = effort
         # Reasoning tokens count towards this limit, so it is well above the answer length.
@@ -91,7 +94,7 @@ class OpenAICompatProvider:
                 raise LLMRateLimitError(f"The model call failed: {error}") from error
             except LengthFinishReasonError as error:
                 raise SchemaEnforcementError(
-                    f"The model ran out of tokens before finishing: {error}"
+                    f"The model ran out of tokens before finishing: {error}", failures=0
                 ) from error
             except OpenAIError as error:
                 raise LLMError(f"The model call failed: {error}") from error
@@ -114,7 +117,10 @@ class OpenAICompatProvider:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cost_usd=calculate_cost_usd(
-                    self.model_name, input_tokens=input_tokens, output_tokens=output_tokens
+                    self.model_name,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    default=self._default_rates,
                 ),
             )
             return LLMCallResult(

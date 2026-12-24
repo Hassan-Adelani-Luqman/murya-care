@@ -19,6 +19,8 @@ from app.services.asr.base import ASRProvider
 from app.services.asr.mock_asr import MockASRProvider
 from app.services.embeddings import HashEmbedder
 from app.services.generator import GuidanceGenerator
+from app.services.llm import LLMProvider, OpenAICompatProvider
+from app.services.llm.pricing import Rates
 from app.services.pipeline import ClinicalPipeline, Prices
 from app.services.retrieval import CorpusIndex, HybridRetriever
 
@@ -26,15 +28,17 @@ ZINC = "who_chw_2011_p072_c001"
 DANGER = "who_chw_2011_p041_c001"
 ZINC_QUOTE = "Give zinc supplement. Give 1 dose daily for 10 days:"
 REQUEST = httpx.Request("POST", "https://api.example.org/v1/chat/completions")
-PRICES = Prices(
-    usd_per_million_input_tokens=1.0, usd_per_million_output_tokens=2.0, asr_usd_per_hour=3.6
-)
+PRICES = Prices(asr_usd_per_hour=3.6)
+# "model-x" is not in the price table, so calls use these prices (per million tokens).
+MODEL_RATES = Rates(input=1.0, output=2.0)
 
 
 def reply(parsed: object) -> Any:
     message = SimpleNamespace(parsed=parsed, refusal=None)
     usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=200)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=usage
+    )
 
 
 class FakeCompletions:
@@ -91,6 +95,7 @@ def make_pipeline(
     *,
     min_dense_score: float = 0.32,
     mms_kenlm: ASRProvider | None = None,
+    llm: LLMProvider | None = None,
 ) -> ClinicalPipeline:
     client = cast(OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=fake)))
     ticks = count()
@@ -102,7 +107,9 @@ def make_pipeline(
         retriever=HybridRetriever(
             index, HashEmbedder(), min_dense_score=min_dense_score, min_lexical_coverage=0.3
         ),
-        generator=GuidanceGenerator(client, "model-x", reasoning_effort="low"),
+        generator=GuidanceGenerator(
+            llm or OpenAICompatProvider(client, "model-x", effort="low", default_rates=MODEL_RATES)
+        ),
         asr_providers=providers,
         default_asr="mock",
         prices=PRICES,

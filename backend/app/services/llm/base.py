@@ -60,6 +60,14 @@ class LLMError(Exception):
 class SchemaEnforcementError(LLMError):
     """The output never matched the schema, or was cut off, even after a retry."""
 
+    def __init__(
+        self, message: str, *, failures: int = 1, attempts: int = 1, usage: TokenUsage | None = None
+    ) -> None:
+        super().__init__(message, usage=usage)
+        self.failures = failures
+        """Attempts whose output did not match the schema (0 if it was only cut off)."""
+        self.attempts = attempts
+
 
 class ModelRefusalError(LLMError):
     """The provider declined to answer (Claude's ``refusal`` stop reason)."""

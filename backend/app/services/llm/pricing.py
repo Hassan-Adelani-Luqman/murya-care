@@ -52,9 +52,10 @@ def calculate_cost_usd(
     output_tokens: int,
     cache_creation_input_tokens: int = 0,
     cache_read_input_tokens: int = 0,
+    default: Rates | None = None,
 ) -> float:
-    """The list price of one call. A model missing from ``PRICES`` costs 0.0."""
-    price = PRICES.get(model)
+    """The list price of one call. A model missing from ``PRICES`` uses ``default``, or 0.0."""
+    price = PRICES.get(model) or (ModelPrice(default) if default else None)
     if price is None:
         return 0.0
     prompt = input_tokens + cache_creation_input_tokens + cache_read_input_tokens

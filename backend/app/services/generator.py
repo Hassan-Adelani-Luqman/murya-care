@@ -1,21 +1,18 @@
 """Language detection, grounded answer drafting, and translation to and from Hausa.
 
-The OpenAI SDK client is passed in, pointed at any OpenAI-compatible service (Groq by default),
-so tests run offline with a fake one. Drafts are not shown to
-users until ``verifier.verify`` has checked them.
+The model is reached through an ``LLMProvider`` (Groq or Claude), passed in, so tests run
+offline with a fake one. Drafts are not shown to users until the verifier has checked them.
 """
 
 import re
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Generic, Literal, TypeVar
 
-from openai import BadRequestError, OpenAI, OpenAIError, omit
-from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel, Field, ValidationError, create_model
+from pydantic import BaseModel, Field, create_model
 
-from app.config import ReasoningEffort
 from app.schemas.clinical import (
     DraftCitation,
     DraftClaim,
@@ -25,7 +22,15 @@ from app.schemas.clinical import (
     TranslatedStatements,
 )
 from app.schemas.corpus import Chunk
+from app.schemas.telemetry import CallError, ModelCall, Stage
 from app.services.glossary import TERMS
+from app.services.llm import (
+    LLMError,
+    LLMProvider,
+    LLMRateLimitError,
+    ModelRefusalError,
+    SchemaEnforcementError,
+)
 from app.services.text import normalize
 
 DetectedLanguage = Literal["en", "ha", "other"]
@@ -88,12 +93,18 @@ def response_language(
 class GenerationError(Exception):
     """The model call failed or returned nothing usable. Callers must fail closed."""
 
+    def __init__(self, message: str, *, call: ModelCall | None = None) -> None:
+        super().__init__(message)
+        self.call = call
+        """The failed call, for telemetry. ``None`` if no model was called."""
+
 
 @dataclass(frozen=True)
 class Completion(Generic[T]):
     value: T
     input_tokens: int
     output_tokens: int
+    call: ModelCall | None = None
 
 
 DRAFT_INSTRUCTIONS = """\
@@ -188,35 +199,34 @@ def draft_schema(chunk_ids: Sequence[str]) -> type[GuidanceDraft]:
 
 
 class GuidanceGenerator:
+    """The three model stages: search query translation, English draft, answer translation.
+
+    Every stage goes through one ``LLMProvider``, so the same prompts and schemas run on Groq
+    or Claude. Provider errors become ``GenerationError``, which the pipeline fails closed on.
+    """
+
     def __init__(
-        self,
-        client: OpenAI,
-        model: str,
-        *,
-        reasoning_effort: ReasoningEffort | None = None,
-        max_output_tokens: int = 3000,
+        self, provider: LLMProvider, *, clock: Callable[[], float] = time.perf_counter
     ) -> None:
-        self._client = client
-        self._model = model
-        self._reasoning_effort = reasoning_effort
-        # Reasoning tokens count towards this limit, so it is well above the answer length.
-        self._max_output_tokens = max_output_tokens
-        # Some reasoning models reject temperature. The first such error turns it off for good.
-        self._send_temperature = True
+        self._provider = provider
+        self._clock = clock
+
+    @property
+    def provider(self) -> LLMProvider:
+        return self._provider
 
     def normalize_query(self, question: str) -> Completion[str]:
         """Translate a Hausa or code-switched question into an English search query."""
-        result = self._parse(
-            [
-                {"role": "system", "content": NORMALIZE_INSTRUCTIONS},
-                {"role": "user", "content": f"<question>\n{question}\n</question>"},
-            ],
+        result = self._call(
+            "normalize",
+            NORMALIZE_INSTRUCTIONS,
+            f"<question>\n{question}\n</question>",
             NormalizedQuery,
         )
         query = result.value.english_query.strip()
         if not query:
-            raise GenerationError("The translation was empty")
-        return Completion(query, result.input_tokens, result.output_tokens)
+            raise GenerationError("The translation was empty", call=result.call)
+        return Completion(query, result.input_tokens, result.output_tokens, result.call)
 
     def draft(self, question: str, chunks: Sequence[Chunk]) -> Completion[GuidanceDraft]:
         """Ask the model for a structured English answer that cites the given passages.
@@ -225,20 +235,15 @@ class GuidanceGenerator:
         they pass it.
         """
         passages = format_passages(chunks) if chunks else "(no passages were found)"
-        result = self._parse(
-            [
-                {"role": "system", "content": DRAFT_INSTRUCTIONS},
-                {
-                    "role": "user",
-                    "content": f"<passages>\n{passages}\n</passages>\n\n"
-                    f"<question>\n{question}\n</question>",
-                },
-            ],
+        result = self._call(
+            "draft",
+            DRAFT_INSTRUCTIONS,
+            f"<passages>\n{passages}\n</passages>\n\n<question>\n{question}\n</question>",
             draft_schema([chunk.chunk_id for chunk in chunks]),
         )
         # Back to the plain model, with chunk ids as strings.
         value = GuidanceDraft.model_validate(result.value.model_dump(mode="json"))
-        return Completion(value, result.input_tokens, result.output_tokens)
+        return Completion(value, result.input_tokens, result.output_tokens, result.call)
 
     def translate(
         self, statements: Sequence[str], language: ResponseLanguage
@@ -252,52 +257,69 @@ class GuidanceGenerator:
             f'<statement n="{n}">{statement}</statement>'
             for n, statement in enumerate(statements, start=1)
         )
-        result = self._parse(
-            [
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": numbered},
-            ],
-            TranslatedStatements,
-        )
+        result = self._call("translate", instructions, numbered, TranslatedStatements)
         translations = result.value.translations
         if len(translations) != len(statements):
             raise GenerationError(
-                f"Expected {len(statements)} translations, got {len(translations)}"
+                f"Expected {len(statements)} translations, got {len(translations)}",
+                call=result.call,
             )
-        return Completion(translations, result.input_tokens, result.output_tokens)
+        return Completion(translations, result.input_tokens, result.output_tokens, result.call)
 
-    def _parse(
-        self, messages: list[ChatCompletionMessageParam], schema: type[Parsed]
+    def _call(
+        self, stage: Stage, system_prompt: str, user_prompt: str, schema: type[Parsed]
     ) -> Completion[Parsed]:
-        for attempt in (1, 2):
-            try:
-                response = self._client.chat.completions.parse(
-                    model=self._model,
-                    messages=messages,
-                    response_format=schema,
-                    reasoning_effort=self._reasoning_effort or omit,
-                    max_completion_tokens=self._max_output_tokens,
-                    temperature=0.0 if self._send_temperature else omit,
-                )
-            except BadRequestError as error:
-                if attempt == 1 and self._send_temperature and "temperature" in str(error).lower():
-                    self._send_temperature = False
-                    continue
-                raise GenerationError(f"The model rejected the request: {error}") from error
-            except OpenAIError as error:
-                raise GenerationError(f"The model call failed: {error}") from error
-            except ValidationError as error:
-                raise GenerationError(
-                    f"The model's answer did not match the schema: {error}"
-                ) from error
-            message = response.choices[0].message if response.choices else None
-            if message is None or message.refusal or message.parsed is None:
-                reason = message.refusal if message and message.refusal else "no parsed output"
-                raise GenerationError(f"The model returned no usable answer ({reason})")
-            usage = response.usage
-            return Completion(
-                message.parsed,
-                usage.prompt_tokens if usage else 0,
-                usage.completion_tokens if usage else 0,
+        start = self._clock()
+        try:
+            result = self._provider.parse_structured(
+                system_prompt=system_prompt, user_prompt=user_prompt, response_model=schema
             )
-        raise GenerationError("The model call failed")  # pragma: no cover
+        except LLMError as error:
+            call = self._failed_call(stage, error, round((self._clock() - start) * 1000))
+            raise GenerationError(str(error), call=call) from error
+        usage = result.usage
+        call = ModelCall(
+            stage=stage,
+            provider=result.provider,
+            model=result.model,
+            effort=result.effort,
+            stop_reason=result.stop_reason,
+            latency_ms=result.latency_ms,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_creation_input_tokens=usage.cache_creation_input_tokens,
+            cache_read_input_tokens=usage.cache_read_input_tokens,
+            cost_usd=usage.cost_usd,
+            attempts=result.attempts,
+            schema_enforcement_failures=result.schema_enforcement_failures,
+        )
+        return Completion(result.parsed, usage.input_tokens, usage.output_tokens, call)
+
+    def _failed_call(self, stage: Stage, error: LLMError, latency_ms: int) -> ModelCall:
+        kind: CallError
+        failures, attempts = 0, 1
+        if isinstance(error, ModelRefusalError):
+            kind = "refusal"
+        elif isinstance(error, SchemaEnforcementError):
+            kind, failures, attempts = "schema", error.failures, error.attempts
+        elif isinstance(error, LLMRateLimitError):
+            kind = "rate_limit"
+        else:
+            kind = "api"
+        usage = error.usage
+        return ModelCall(
+            stage=stage,
+            provider=self._provider.provider_name,
+            model=self._provider.model_name,
+            effort=self._provider.effort,
+            stop_reason=None,
+            latency_ms=latency_ms,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_creation_input_tokens=usage.cache_creation_input_tokens,
+            cache_read_input_tokens=usage.cache_read_input_tokens,
+            cost_usd=usage.cost_usd,
+            attempts=attempts,
+            schema_enforcement_failures=failures,
+            error=kind,
+        )

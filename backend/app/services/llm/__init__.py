@@ -17,6 +17,7 @@ from app.services.llm.base import (
 )
 from app.services.llm.mock_provider import MockLLMProvider
 from app.services.llm.openai_compat import OpenAICompatProvider
+from app.services.llm.pricing import Rates
 
 Purpose = Literal["generation", "judge"]
 
@@ -74,6 +75,10 @@ def build_llm_provider(
         openai_client,
         model or (settings.judge_model if judge else settings.generation_model),
         effort=chosen,
+        default_rates=Rates(
+            settings.generation_usd_per_million_input_tokens,
+            settings.generation_usd_per_million_output_tokens,
+        ),
     )
 
 

@@ -11,8 +11,8 @@ safety overrides always apply.
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from openai import OpenAI
 from pydantic import BaseModel, ConfigDict
@@ -26,6 +26,7 @@ from app.schemas.clinical import (
     SafetyFlag,
 )
 from app.schemas.corpus import Chunk, RetrievalResult
+from app.schemas.telemetry import ModelCall
 from app.services.asr.base import ASRError, ASRProvider, ASRUnavailableError, TranscriptionResult
 from app.services.asr.mms_kenlm import MMSKenLMProvider
 from app.services.asr.mock_asr import MockASRProvider
@@ -39,6 +40,7 @@ from app.services.generator import (
     detect_language,
     response_language,
 )
+from app.services.llm import LLMProvider, build_llm_provider
 from app.services.messages import Message, text
 from app.services.retrieval import CorpusIndex, HybridRetriever
 from app.services.safety import detect_prompt_injection, detect_red_flags, scrub_pii
@@ -99,24 +101,18 @@ class CostEstimate(BaseModel):
 
 @dataclass(frozen=True)
 class Prices:
-    usd_per_million_input_tokens: float
-    usd_per_million_output_tokens: float
+    """Speech recognition price. Model calls carry their own cost (``app.services.llm``)."""
+
     asr_usd_per_hour: float
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Prices":
-        return cls(
-            settings.generation_usd_per_million_input_tokens,
-            settings.generation_usd_per_million_output_tokens,
-            settings.asr_usd_per_hour,
-        )
+        return cls(settings.asr_usd_per_hour)
 
-    def estimate(self, input_tokens: int, output_tokens: int, audio_seconds: float) -> CostEstimate:
-        usd = (
-            input_tokens * self.usd_per_million_input_tokens / 1e6
-            + output_tokens * self.usd_per_million_output_tokens / 1e6
-            + audio_seconds * self.asr_usd_per_hour / 3600
-        )
+    def estimate(
+        self, input_tokens: int, output_tokens: int, model_usd: float, audio_seconds: float
+    ) -> CostEstimate:
+        usd = model_usd + audio_seconds * self.asr_usd_per_hour / 3600
         return CostEstimate(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
@@ -142,6 +138,8 @@ class PipelineResult:
     asr_notice: str | None
     timings: StageTimings
     cost: CostEstimate
+    model_calls: list[ModelCall] = field(default_factory=list)
+    """Every model call the answer made, failed ones included, in order."""
 
 
 class _Stopwatch:
@@ -255,7 +253,16 @@ class ClinicalPipeline:
         language = response_language(detected, language_hint)
         safety_ms = watch.lap()
 
+        calls: list[ModelCall] = []
         input_tokens = output_tokens = 0
+
+        def spend(completion: Completion[Any]) -> None:
+            nonlocal input_tokens, output_tokens
+            input_tokens += completion.input_tokens
+            output_tokens += completion.output_tokens
+            if completion.call is not None:
+                calls.append(completion.call)
+
         search_query: str | None = None
         retrieval: RetrievalResult | None = None
         verification: VerificationResult | None = None
@@ -273,8 +280,7 @@ class ClinicalPipeline:
                 search_query = " ".join(_REDACTION.sub(" ", scrubbed).split())
                 if detected == "ha":
                     translation = self._generator.normalize_query(search_query)
-                    input_tokens += translation.input_tokens
-                    output_tokens += translation.output_tokens
+                    spend(translation)
                     search_query = translation.value
                     generation_ms += watch.lap()
                 retrieval = self._retriever.search(search_query)
@@ -288,8 +294,7 @@ class ClinicalPipeline:
                     # 3. Draft in English from the passages, then check every claim.
                     chunks = [found.chunk for found in retrieval.chunks]
                     draft = self._generator.draft(scrubbed, chunks)
-                    input_tokens += draft.input_tokens
-                    output_tokens += draft.output_tokens
+                    spend(draft)
                     generation_ms += watch.lap()
                     checked = check_draft(draft.value, chunks, question=scrubbed)
                     verification_ms += watch.lap()
@@ -297,16 +302,20 @@ class ClinicalPipeline:
                     statements = checked.statements()
                     if language != "en" and statements:
                         translated = self._generator.translate(statements, language)
-                        input_tokens += translated.input_tokens
-                        output_tokens += translated.output_tokens
+                        spend(translated)
                         generation_ms += watch.lap()
                         checked = localize(checked, translated.value)
                     verification = assemble(checked, language=language, red_flags=red_flags)
                     guidance = verification.guidance
                     verification_ms += watch.lap()
             except GenerationError as error:
-                # Fail closed: no answer, but danger signs still make it an emergency.
+                # Fail closed: no answer, but danger signs still make it an emergency. A model
+                # refusal or a schema failure ends here too, never in another model's answer.
                 generation_error = str(error)
+                if error.call is not None:
+                    calls.append(error.call)
+                    input_tokens += error.call.input_tokens
+                    output_tokens += error.call.output_tokens
                 generation_ms += watch.lap()
                 guidance = build_refusal(
                     ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE,
@@ -340,12 +349,19 @@ class ClinicalPipeline:
             transcription=transcription,
             asr_notice=asr_notice,
             timings=timings,
-            cost=self._prices.estimate(input_tokens, output_tokens, audio_seconds),
+            cost=self._prices.estimate(
+                input_tokens, output_tokens, sum(c.cost_usd for c in calls), audio_seconds
+            ),
+            model_calls=calls,
         )
 
 
 def create_pipeline(
-    settings: Settings, index: CorpusIndex | None = None, *, max_retries: int = 3
+    settings: Settings,
+    index: CorpusIndex | None = None,
+    *,
+    max_retries: int = 3,
+    llm: LLMProvider | None = None,
 ) -> ClinicalPipeline:
     """Build the pipeline from settings: the index on disk, the local model, the remote API."""
     if settings.inference_api_key is None:
@@ -364,8 +380,10 @@ def create_pipeline(
         min_dense_score=settings.min_retrieval_score,
         min_lexical_coverage=settings.min_lexical_coverage,
     )
+    # Answers come from LLM_PROVIDER (Groq unless set), unless a provider is passed in. Speech
+    # recognition always uses the OpenAI-compatible service.
     generator = GuidanceGenerator(
-        client, settings.generation_model, reasoning_effort=settings.reasoning_effort
+        llm or build_llm_provider(settings, max_retries=max_retries, openai_client=client)
     )
     mms_url = str(settings.mms_asr_endpoint_url) if settings.mms_asr_endpoint_url else None
     providers: dict[ASRProviderName, ASRProvider] = {

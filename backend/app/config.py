@@ -63,7 +63,8 @@ class Settings(BaseSettings):
     tts_model_ha: str = "facebook/mms-tts-hau"
 
     # List prices in USD, for the cost estimate shown with each answer. Groq's free tier costs
-    # nothing, so these show what the same traffic would cost on its paid tier.
+    # nothing, so these show what the same traffic would cost on its paid tier. Models in the
+    # price table (app/services/llm/pricing.py) use its prices; these cover any other model.
     generation_usd_per_million_input_tokens: float = Field(default=0.33, ge=0.0)
     generation_usd_per_million_output_tokens: float = Field(default=0.71, ge=0.0)
     asr_usd_per_hour: float = Field(default=0.111, ge=0.0)

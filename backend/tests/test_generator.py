@@ -26,6 +26,7 @@ from app.services.generator import (
     draft_schema,
     response_language,
 )
+from app.services.llm import OpenAICompatProvider
 
 REQUEST = httpx.Request("POST", "https://api.example.org/v1/chat/completions")
 
@@ -45,7 +46,9 @@ DRAFT = GuidanceDraft(
 def reply(parsed: object = DRAFT, refusal: str | None = None, usage: bool = True) -> Any:
     message = SimpleNamespace(parsed=parsed, refusal=refusal)
     tokens = SimpleNamespace(prompt_tokens=120, completion_tokens=30) if usage else None
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=tokens)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=tokens
+    )
 
 
 def bad_request(message: str) -> BadRequestError:
@@ -73,9 +76,10 @@ class FakeCompletions:
         return outcome
 
 
-def make(fake: FakeCompletions, **options: Any) -> GuidanceGenerator:
+def make(fake: FakeCompletions, reasoning_effort: str | None = None) -> GuidanceGenerator:
     client = cast(OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=fake)))
-    return GuidanceGenerator(client, "gpt-test", **options)
+    effort = cast(Any, reasoning_effort)
+    return GuidanceGenerator(OpenAICompatProvider(client, "gpt-test", effort=effort))
 
 
 # --- Language ---
@@ -248,3 +252,44 @@ def test_a_translation_with_the_wrong_count_is_an_error() -> None:
     fake = FakeCompletions(reply(TranslatedStatements(translations=["A ba da zinc."])))
     with pytest.raises(GenerationError, match="Expected 2 translations, got 1"):
         make(fake).translate(["Give zinc.", "Diarrhoea."], "ha")
+
+
+# --- Telemetry through the provider ---
+
+
+def test_each_stage_reports_its_model_call() -> None:
+    fake = FakeCompletions(reply(NormalizedQuery(english_query="zinc dose")))
+    result = make(fake, reasoning_effort="low").normalize_query("nawa zinc?")
+    assert result.call is not None
+    assert (result.call.stage, result.call.provider, result.call.model) == (
+        "normalize",
+        "openai_compat",
+        "gpt-test",
+    )
+    assert (result.call.effort, result.call.stop_reason, result.call.error) == ("low", "stop", None)
+    assert (result.call.input_tokens, result.call.output_tokens) == (120, 30)
+
+
+def test_a_failed_call_keeps_its_telemetry() -> None:
+    from app.services.llm import MockLLMProvider, SchemaEnforcementError, TokenUsage
+
+    error = SchemaEnforcementError("no match", failures=2, attempts=2, usage=TokenUsage(900, 40))
+    provider = MockLLMProvider([error], provider_name="anthropic", model_name="claude-x")
+    with pytest.raises(GenerationError, match="no match") as caught:
+        GuidanceGenerator(provider).draft("q", [])
+    call = caught.value.call
+    assert call is not None
+    assert (call.stage, call.error, call.provider, call.model) == (
+        "draft",
+        "schema",
+        "anthropic",
+        "claude-x",
+    )
+    assert (call.schema_enforcement_failures, call.attempts, call.input_tokens) == (2, 2, 900)
+
+
+def test_an_unusable_reply_still_reports_the_call() -> None:
+    fake = FakeCompletions(reply(NormalizedQuery(english_query=" ")))
+    with pytest.raises(GenerationError, match="empty") as caught:
+        make(fake).normalize_query("q")
+    assert caught.value.call is not None and caught.value.call.stop_reason == "stop"

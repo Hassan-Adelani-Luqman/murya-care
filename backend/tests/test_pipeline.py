@@ -5,6 +5,7 @@ out-of-scope refusal. Plus the voice path, early refusals and failure handling.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +31,14 @@ from app.schemas.corpus import Chunk
 from app.services.asr.base import ASRError, ASRUnavailableError, TranscriptionResult
 from app.services.asr.mms_kenlm import MMSKenLMProvider
 from app.services.asr.mock_asr import MockASRProvider
+from app.services.llm import (
+    LLMError,
+    LLMRateLimitError,
+    MockLLMProvider,
+    ModelRefusalError,
+    SchemaEnforcementError,
+    TokenUsage,
+)
 from app.services.messages import Message, text
 from app.services.pipeline import InvalidQuestionError, PipelineResult
 from app.services.retrieval import CorpusIndex
@@ -369,3 +378,108 @@ def test_create_pipeline_needs_a_key(index: CorpusIndex) -> None:
 
     with pytest.raises(RuntimeError, match="INFERENCE_API_KEY"):
         create_pipeline(Settings(), index)
+
+
+# --- Model telemetry and provider failures ---
+
+
+def test_each_model_call_is_recorded_with_its_cost(index: CorpusIndex) -> None:
+    translation = TranslatedStatements(translations=["Zinc.", "Kwaya."])
+    fake = FakeCompletions(HAUSA_SEARCH, ZINC_DRAFT, translation)
+    result = make_pipeline(index, fake).answer_text(HAUSA_QUESTION)
+
+    calls = result.model_calls
+    assert [c.stage for c in calls] == ["normalize", "draft", "translate"]
+    assert {(c.provider, c.model, c.effort, c.stop_reason, c.error) for c in calls} == {
+        ("openai_compat", "model-x", "low", "stop", None)
+    }
+    per_call = 1000 * 1e-6 + 200 * 2e-6  # MODEL_RATES: $1 in, $2 out per million tokens
+    assert [c.cost_usd for c in calls] == pytest.approx([per_call] * 3)
+    assert result.cost.usd == pytest.approx(3 * per_call)
+
+
+def test_questions_refused_before_the_model_record_no_calls(index: CorpusIndex) -> None:
+    result = make_pipeline(index, FakeCompletions()).answer_text(
+        "What chemotherapy protocol should I prescribe for stage 3 breast cancer?"
+    )
+    assert result.model_calls == []
+
+
+def claude(*replies: object) -> MockLLMProvider:
+    return MockLLMProvider(
+        replies,  # type: ignore[arg-type]
+        provider_name="anthropic",
+        model_name="claude-sonnet-5-6",
+        effort="low",
+    )
+
+
+def test_the_same_pipeline_runs_on_claude(index: CorpusIndex) -> None:
+    llm = claude(ZINC_DRAFT)
+    result = make_pipeline(index, FakeCompletions(), llm=llm).answer_text(
+        "How much zinc do I give a 4 month old with diarrhoea?"
+    )
+    assert result.guidance.status is ResponseStatus.ANSWERED
+    assert result.guidance.action_steps == ["Give ½ tablet daily for 10 days."]
+    assert [(c.provider, c.model, c.stage) for c in result.model_calls] == [
+        ("anthropic", "claude-sonnet-5-6", "draft")
+    ]
+    assert "Write everything in English" in llm.calls[0].system_prompt
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (ModelRefusalError("declined", category="bio", usage=TokenUsage(500, 20)), "refusal"),
+        (SchemaEnforcementError("no match", failures=2, attempts=2), "schema"),
+        (LLMRateLimitError("Error code: 429"), "rate_limit"),
+        (LLMError("connection reset"), "api"),
+    ],
+)
+def test_a_provider_failure_fails_closed_and_keeps_the_emergency(
+    index: CorpusIndex, error: LLMError, kind: str
+) -> None:
+    result = make_pipeline(index, FakeCompletions(), llm=claude(error)).answer_text(
+        "How much zinc do I give a 4 month old? The baby cannot breastfeed."
+    )
+    guidance = result.guidance
+    # A refusal is treated like any other failed call: no answer, and no other model's either.
+    assert guidance.status is ResponseStatus.REFUSED_INSUFFICIENT_EVIDENCE
+    assert guidance.summary == text(Message.SERVICE_UNAVAILABLE, "en")
+    assert guidance.triage_level is TriageLevel.EMERGENCY and guidance.escalation_required
+    assert result.generation_error == str(error)
+    (call,) = result.model_calls
+    assert (call.stage, call.error, call.stop_reason, call.provider) == (
+        "draft",
+        kind,
+        None,
+        "anthropic",
+    )
+    if kind == "schema":
+        assert (call.schema_enforcement_failures, call.attempts) == (2, 2)
+    if kind == "refusal":
+        assert (call.input_tokens, result.cost.input_tokens) == (500, 500)
+
+
+def test_create_pipeline_answers_with_claude_when_configured(
+    monkeypatch: pytest.MonkeyPatch, index: CorpusIndex
+) -> None:
+    import anthropic
+
+    from app.config import Settings
+    from app.services import pipeline as pipeline_module
+    from app.services.embeddings import HashEmbedder
+
+    monkeypatch.setattr(pipeline_module, "load_local_embedder", lambda *_: HashEmbedder())
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **options: SimpleNamespace())
+    monkeypatch.setenv("INFERENCE_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    built = pipeline_module.create_pipeline(Settings(), index)
+    provider = built._generator.provider  # type: ignore[attr-defined]
+    assert (provider.provider_name, provider.model_name) == ("anthropic", "claude-sonnet-5-6")
+    # Speech recognition stays on the OpenAI-compatible service.
+    assert built.asr_status()["whisper"] is True
+
+    passed_in = claude()
+    built = pipeline_module.create_pipeline(Settings(), index, llm=passed_in)
+    assert built._generator.provider is passed_in  # type: ignore[attr-defined]
