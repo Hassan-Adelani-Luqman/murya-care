@@ -33,6 +33,14 @@ These were agreed before Phase 1. Where this section and later text disagree, th
 * The Groq baseline was moved to a frozen copy of commit `2852954` before these changes, so its remaining answers and judgments run on the code it started with.
 * First end-to-end Claude answer (a Hausa question, three calls): about 21 s and $0.046, mostly the draft (about 2,300 output tokens). The full run is now estimated at about $1.50.
 
+**Implementation notes (Phase 3, 2026-12-24):**
+* Offline runs now answer through the real generator with a mock provider (`evals/mock.py`), so `--mock --provider anthropic` exercises the same prompts, verifier and telemetry. Results are identical to the earlier mock generator.
+* `pre_verifier_citation_validity` is the existing `citation_validity_before_verifier` metric. `statements_dropped_by_verifier_rate` is drafted statements removed by the number, medicine and citation checks over statements drafted; `hausa_glossary_drop_rate` is translations removed by the translation check over statements translated. Both are None for runs that did not record them, such as the Groq baseline.
+* Rate limits and provider outages are waited out and retried, never recorded as an answer, since eval runs send with SDK retries off. Refusals and schema failures are recorded.
+* A case "differs" if faithfulness differs by at least 0.5 or status, triage or the verifier's removals differ. The winner is the higher faithfulness, else the correct status, else a tie. Wins, losses and ties count every case both answers were judged on.
+* `compare_evals.py --audit-judge-provider anthropic` re-judges both answers of each divergent case and reports exact agreement, agreement within one point, mean difference and cost.
+* The Docker image now also carries `comparison_report.json` when it is committed.
+
 ---
 
 ## 1. Compliance & Policy Guardrails (Anthropic 2026 Usage Policy)
