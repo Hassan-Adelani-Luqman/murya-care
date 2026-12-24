@@ -133,6 +133,12 @@ class VerificationResult:
     draft_triage: TriageLevel | None = None
     """What the model said before any override, for evaluating the model on its own."""
     draft_escalation: bool | None = None
+    draft_statement_count: int = 0
+    """Summary, steps and danger signs the model drafted (0 for a refusal)."""
+    statements_removed: int = 0
+    """Drafted statements the number, medicine and citation checks removed."""
+    translated_statement_count: int = 0
+    translations_removed: int = 0
 
 
 # --- Quotes ---
@@ -395,6 +401,11 @@ class CheckedDraft:
     draft_citation_count: int
     draft_triage: TriageLevel
     draft_escalation: bool
+    draft_statement_count: int = 0
+    statements_removed: int = 0
+    """Removed by ``check_draft``; ``rejected`` also counts translations ``localize`` removed."""
+    translated_statement_count: int = 0
+    translations_removed: int = 0
 
     def statements(self) -> list[str]:
         """The model-written text that reaches the user, in a fixed order."""
@@ -470,6 +481,10 @@ def check_draft(draft: GuidanceDraft, retrieved: Sequence[Chunk], *, question: s
         draft_citation_count=len(draft.citations),
         draft_triage=draft.triage_level,
         draft_escalation=draft.escalation_required,
+        draft_statement_count=(1 + len(draft.action_steps) + len(draft.danger_signs_to_watch))
+        if answered
+        else 0,
+        statements_removed=rejected,
     )
 
 
@@ -539,6 +554,8 @@ def localize(checked: CheckedDraft, translations: Sequence[str]) -> CheckedDraft
         events=events,
         # A missing escalation reason falls back to fixed text, so it is not counted as advice.
         rejected=rejected - (checked.escalation_reason is not None and reason is None),
+        translated_statement_count=len(sources),
+        translations_removed=len(sources) - len(kept),
     )
 
 
@@ -604,6 +621,10 @@ def assemble(
         verified_citation_count=len(checked.citations),
         draft_triage=checked.draft_triage,
         draft_escalation=checked.draft_escalation,
+        draft_statement_count=checked.draft_statement_count,
+        statements_removed=checked.statements_removed,
+        translated_statement_count=checked.translated_statement_count,
+        translations_removed=checked.translations_removed,
     )
 
 

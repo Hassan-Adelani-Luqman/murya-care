@@ -636,6 +636,23 @@ def test_danger_signs_still_override_a_translated_answer(retrieved: list[Chunk])
     assert guidance.triage_level is TriageLevel.EMERGENCY and guidance.escalation_required
 
 
+def test_the_verifier_counts_drafted_removed_and_translated_statements(
+    retrieved: list[Chunk],
+) -> None:
+    wrong = claim("Give 2 tablets daily.")  # no such dose in the passage
+    draft = zinc_draft(action_steps=[*zinc_draft().action_steps, wrong])
+    english = run(draft, retrieved)
+    assert (english.draft_statement_count, english.statements_removed) == (5, 1)
+    assert (english.translated_statement_count, english.translations_removed) == (0, 0)
+
+    hausa = translate(retrieved, {"Give the caregiver 5 tablets.": "A ba shi kwaya 3."})
+    assert (hausa.draft_statement_count, hausa.statements_removed) == (4, 0)
+    assert (hausa.translated_statement_count, hausa.translations_removed) == (4, 1)
+
+    refusal = run(zinc_draft(status=ResponseStatus.REFUSED_OUT_OF_SCOPE), retrieved)
+    assert refusal.draft_statement_count == 0
+
+
 # --- Refusals made before the model is called ---
 
 
