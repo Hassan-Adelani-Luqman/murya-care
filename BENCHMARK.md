@@ -26,6 +26,13 @@ These were agreed before Phase 1. Where this section and later text disagree, th
 * The Usage Policy dates and the names "Structured Outputs v2" and "December 21 contract" could not be verified, so they are left out of the docs.
 * `LLMCallResult` and `TokenUsage` are frozen dataclasses rather than Pydantic models; `LLMCallResult` also records `attempts` and `schema_enforcement_failures`, and every `LLMError` carries the usage of its failed attempts so their cost is still counted.
 
+**Implementation notes (Phase 2, 2026-12-24):**
+* Every model call is recorded as a `ModelCall` (stage, provider, model, effort, stop reason, latency, tokens, cost, attempts, schema failures, error kind; never prompts or answers) on the pipeline result, each benchmark case, and a new nullable `model_calls` column in the audit log. The app adds that column to an existing database at startup.
+* An answer's cost is the sum of its calls' costs from the price table. `GENERATION_USD_*` now apply only to a model missing from that table.
+* The judge takes any `LLMProvider`, so the Opus audit uses the same rubric and code.
+* The Groq baseline was moved to a frozen copy of commit `2852954` before these changes, so its remaining answers and judgments run on the code it started with.
+* First end-to-end Claude answer (a Hausa question, three calls): about 21 s and $0.046, mostly the draft (about 2,300 output tokens). The full run is now estimated at about $1.50.
+
 ---
 
 ## 1. Compliance & Policy Guardrails (Anthropic 2026 Usage Policy)
