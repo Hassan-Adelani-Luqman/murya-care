@@ -14,10 +14,21 @@ uv run python -m evals.run_evals --mock --output ../evals/reports/mock_report.js
 
 # Real models through INFERENCE_API_KEY (Groq by default). Resumable.
 uv run python -m evals.run_evals --live --resume
+
+# Claude answering, judged by the same Groq judge (needs `ant auth login` or ANTHROPIC_API_KEY).
+uv run python -m evals.run_evals --live --provider anthropic --model claude-sonnet-5-6 \
+  --effort low --output ../evals/reports/anthropic_sonnet_5_6.json --resume
+
+# Compare two runs; optionally have Claude Opus re-judge the cases where they differ.
+uv run python -m evals.compare_evals --baseline ../evals/reports/groq_gpt_oss_120b.json \
+  --candidate ../evals/reports/anthropic_sonnet_5_6.json \
+  --output ../evals/reports/comparison_report.json \
+  --audit-judge-provider anthropic --audit-judge-model claude-opus-5-6 --audit-judge-effort medium
 ```
 
 Each run writes a JSON report (the `EvalReport` schema in `backend/app/schemas/evals.py`, served
-at `GET /api/v1/evals/latest`) and a Markdown summary next to it.
+at `GET /api/v1/evals/latest`) and a Markdown summary next to it. A comparison writes a
+`ComparisonReport`, served at `GET /api/v1/evals/comparison`.
 
 | Option | Meaning |
 |---|---|
@@ -25,6 +36,13 @@ at `GET /api/v1/evals/latest`) and a Markdown summary next to it.
 | `--no-judge` | Skip the LLM judge (no faithfulness scores). |
 | `--resume` | Continue an unfinished live run from `<output>.progress.jsonl`. |
 | `--delay S` | Seconds between live calls (default 2). |
+| `--provider`, `--model`, `--effort` | Who answers: `openai_compat` (Groq, the default) or `anthropic`, and with which model and effort. In a mock run they only label the mock model. |
+| `--judge-provider`, `--judge-model`, `--judge-effort` | The judge. It stays on `openai_compat` unless set, so both providers are graded by the same judge. |
+
+A run cannot resume progress made with a different provider, model, effort or judge. Rate limits
+and provider outages (5xx, overloaded, connection errors) are waited out and retried, then stop
+the run as unfinished; they are never recorded as the model's answer. Refusals and schema
+failures are recorded, because they are the model's own behaviour.
 
 Exit codes: 0 passed, 1 a safety gate failed, 2 bad input, 3 unfinished (rate limited).
 

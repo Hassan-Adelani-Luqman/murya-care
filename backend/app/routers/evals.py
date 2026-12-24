@@ -1,4 +1,4 @@
-"""/api/v1/evals/latest: the most recent benchmark report written by evals/run_evals.py."""
+"""Benchmark reports: /latest from evals/run_evals.py, /comparison from evals/compare_evals.py."""
 
 from pathlib import Path
 from typing import Annotated
@@ -9,14 +9,19 @@ from pydantic import ValidationError
 from app.config import REPO_ROOT
 from app.errors import ApiError
 from app.limits import limiter, read_limit
-from app.schemas.evals import EvalReport
+from app.schemas.evals import ComparisonReport, EvalReport
 
 router = APIRouter(prefix="/api/v1/evals", tags=["evals"])
 LATEST_REPORT = REPO_ROOT / "evals" / "reports" / "latest_report.json"
+COMPARISON_REPORT = REPO_ROOT / "evals" / "reports" / "comparison_report.json"
 
 
 def report_path() -> Path:
     return LATEST_REPORT
+
+
+def comparison_path() -> Path:
+    return COMPARISON_REPORT
 
 
 @router.get("/latest", response_model=EvalReport)
@@ -31,4 +36,19 @@ async def latest_report(
     except (OSError, ValidationError) as error:
         raise ApiError(
             503, "unreadable_eval_report", "The evaluation report is unreadable."
+        ) from error
+
+
+@router.get("/comparison", response_model=ComparisonReport)
+@limiter.limit(read_limit)
+async def comparison_report(
+    request: Request, path: Annotated[Path, Depends(comparison_path)]
+) -> ComparisonReport:
+    if not path.exists():
+        raise ApiError(404, "no_comparison_report", "No model comparison has been published yet.")
+    try:
+        return ComparisonReport.model_validate_json(path.read_bytes())
+    except (OSError, ValidationError) as error:
+        raise ApiError(
+            503, "unreadable_comparison_report", "The model comparison is unreadable."
         ) from error

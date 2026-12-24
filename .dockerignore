@@ -8,4 +8,5 @@
 !data/manifest.json
 !data/raw_guidelines/seed_who_chw_protocols.md
 !evals/reports/latest_report.json
+!evals/reports/comparison_report.json
 **/__pycache__

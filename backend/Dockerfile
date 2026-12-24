@@ -40,12 +40,14 @@ from app.services.tts import MMSVoice; \
 s = get_settings(); \
 [MMSVoice(name, MODEL_CACHE_DIR) for name in (s.tts_model_en, s.tts_model_ha)]"
 
-# The benchmark report for /api/v1/evals/latest, if one has been committed.
+# The benchmark reports for /api/v1/evals/latest and /comparison, if they have been committed.
 RUN --mount=type=bind,target=/context \
     mkdir -p /app/evals/reports \
- && if [ -f /context/evals/reports/latest_report.json ]; then \
-      cp /context/evals/reports/latest_report.json /app/evals/reports/; \
-    fi
+ && for report in latest_report.json comparison_report.json; do \
+      if [ -f "/context/evals/reports/$report" ]; then \
+        cp "/context/evals/reports/$report" /app/evals/reports/; \
+      fi; \
+    done
 
 
 FROM python:3.12-slim AS runtime

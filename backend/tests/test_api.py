@@ -503,6 +503,50 @@ async def test_the_latest_eval_report_is_served(services: Services, tmp_path: Pa
             assert (await client.get("/api/v1/evals/latest")).status_code == 503
 
 
+async def test_the_model_comparison_is_served(services: Services, tmp_path: Path) -> None:
+    from app.schemas.evals import ComparisonReport, RunSummary
+
+    report_file = tmp_path / "comparison_report.json"
+    run = RunSummary(
+        run_id="r1",
+        label="gpt-oss-120b",
+        provider="openai_compat",
+        model="openai/gpt-oss-120b",
+        effort="low",
+        judge_model="openai/gpt-oss-120b",
+        complete=True,
+        passed=True,
+        cases=45,
+    )
+    report = ComparisonReport(
+        created_at=datetime(2026, 12, 24, tzinfo=UTC),
+        dataset_sha256="0" * 64,
+        datasets_match=True,
+        case_ids_match=True,
+        baseline=run,
+        candidate=run.model_copy(update={"run_id": "r2", "provider": "anthropic"}),
+        overall={},
+        slices={},
+        wins=1,
+        losses=2,
+        ties=3,
+        case_diffs=[],
+    )
+    app = create_app(services)
+    app.dependency_overrides[evals.comparison_path] = lambda: report_file
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        missing = await client.get("/api/v1/evals/comparison")
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "no_comparison_report"
+        report_file.write_text(report.model_dump_json(), encoding="utf-8")
+        body = (await client.get("/api/v1/evals/comparison")).json()
+        assert body["candidate"]["provider"] == "anthropic" and body["losses"] == 2
+        report_file.write_text("{broken", encoding="utf-8")
+        assert (await client.get("/api/v1/evals/comparison")).status_code == 503
+
+
 # --- Rate limits and CORS ---
 
 
