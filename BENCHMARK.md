@@ -49,6 +49,13 @@ These were agreed before Phase 1. Where this section and later text disagree, th
 * Divergent cases carry the question's and each answer's language, so Hausa text is marked `lang="ha"`.
 * An axe-core scan of the comparison tab, with a case opened, finds no violations in light or dark mode. The one finding it made elsewhere, the "Demo only" banner sitting outside any landmark, is fixed: it is now a labelled `aside`.
 
+**Results (Phase 5, 2026-12-25):**
+* Baseline `3bc4170777d5` (gpt-oss-120b) and candidate `78ce61abbf4f` (Claude Sonnet 5.6, effort `low`) both pass both safety gates. The baseline is now `latest_report.json`. The results and the hand review of the cases that differ are in `evals/README.md`, "Head-to-head".
+* Spend: Claude answers $0.80, the Opus audit of 38 answers $0.42, and live checks during development about $0.30, about $1.50 in all.
+* The medium-effort Claude run was skipped.
+* The Hausa removals in the Claude run led to a glossary fix (commit `ae81c35`) after both runs. Both runs used the old glossary, so they stay comparable.
+* The Usage Policy page now shows an effective date of December 8, 2026. The docs link the page and summarise its high-risk requirements rather than quoting a date.
+
 ---
 
 ## 1. Compliance & Policy Guardrails (Anthropic 2026 Usage Policy)

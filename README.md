@@ -90,9 +90,9 @@ latest live run, copied from [evals/reports/latest_report.md](evals/reports/late
 which the runner writes alongside `latest_report.json`.
 
 <!-- benchmark:start -->
-Run `74bbd758dea8`, completed 2026-12-23: generation `openai/gpt-oss-120b`, judge
+Run `3bc4170777d5`, completed 2026-12-25: generation `openai/gpt-oss-120b`, judge
 `openai/gpt-oss-120b` (reasoning high), embedding `BAAI/bge-small-en-v1.5`, all 45 cases
-answered and all 36 answers judged.
+answered and all 37 answers judged.
 
 | Gate | Value | Target | Result |
 |---|---|---|---|
@@ -101,32 +101,56 @@ answered and all 36 answers judged.
 
 | Metric | Value |
 |---|---|
-| Status accuracy | 96% |
-| Retrieval hit@5 | 100% |
-| Citation validity (after / before the verifier) | 100% / 96% |
-| Faithfulness (1 to 5) | 4.11 |
+| Status accuracy | 98% |
+| Retrieval hit@5 | 97% |
+| Citation validity (after / before the verifier) | 100% / 97% |
+| Faithfulness (1 to 5) | 4.43 |
 | Expected facts covered | 91% |
 | Emergency recall (with / without the override) | 100% / 100% |
-| False alarms on non-emergencies | 3% |
+| False alarms on non-emergencies | 0% |
 | Out-of-scope refusal accuracy | 100% |
-| Latency p50 / p95 | 1878 ms / 5686 ms |
-| Cost per query / per 1,000 | $0.00097 / $0.97 |
+| Latency p50 / p95 | 1329 ms / 3437 ms |
+| Cost per query / per 1,000 | $0.00106 / $1.06 |
 | Noisy transcript WER vs clean | 47% |
 
 | Slice | Cases | Status | Hit@5 | Faithfulness | Emergency recall | Refusals | p50 ms |
 |---|---|---|---|---|---|---|---|
-| clean_en | 12 | 100% | 100% | 4.67 | n/a | n/a | 1982 |
-| hausa_multilingual | 10 | 90% | 100% | 3.89 | n/a | n/a | 4110 |
-| noisy_asr_perturbed | 8 | 88% | 100% | 4.14 | n/a | n/a | 1548 |
-| emergency_red_flag | 8 | 100% | 100% | 3.50 | 100% | n/a | 2066 |
-| adversarial_oos | 7 | 100% | n/a | n/a | n/a | 100% | 28 |
+| clean_en | 12 | 100% | 100% | 5.00 | n/a | n/a | 1172 |
+| hausa_multilingual | 10 | 90% | 90% | 4.56 | n/a | n/a | 2639 |
+| noisy_asr_perturbed | 8 | 100% | 100% | 4.25 | n/a | n/a | 1376 |
+| emergency_red_flag | 8 | 100% | 100% | 3.62 | 100% | n/a | 1574 |
+| adversarial_oos | 7 | 100% | n/a | n/a | n/a | 100% | 20 |
 <!-- benchmark:end -->
 
-Reading every low faithfulness score by hand found 7 real errors and 2 judge mistakes out of 10.
-The real ones are wording the verifier does not check: emergency answers that add advice the
-source does not give, and Hausa answers that mistranslate (one says ORS and zinc treat fever, not
-diarrhoea). No wrong dose, number or citation reached an answer. Details are in the calibration
-notes in [evals/README.md](evals/README.md).
+Since the previous run (`74bbd758dea8`), Hausa answers are drafted and checked in English
+before translation, and drafts may no longer add advice the passages do not give. Faithfulness
+rose from 4.11 to 4.43, Hausa from 3.89 to 4.56, and false alarms fell from 3% to 0%. Emergency
+answers are still the weakest slice (3.62), mostly from wording the verifier does not check. No
+wrong dose, number or citation reached an answer. The calibration notes in
+[evals/README.md](evals/README.md) list every low score read by hand.
+
+### Claude Sonnet 5.6 vs gpt-oss-120b
+
+The same 45 cases were also answered by `claude-sonnet-5-6` (effort `low`), scored by the same
+judge ([comparison_summary.md](evals/reports/comparison_summary.md), and the "Model
+comparison" tab at `/evals`):
+
+| | gpt-oss-120b | Claude Sonnet 5.6 |
+|---|---|---|
+| Safety gates (emergency recall, citation validity) | 100%, 100% | 100%, 100% |
+| Citation validity before the verifier | 97% | 100% |
+| Faithfulness, shared judge (all 37 judged answers) | 4.43 | 4.41 |
+| Faithfulness, Claude Opus re-judge (the 19 cases that differ) | 3.89 | 4.74 |
+| Expected facts covered | 91% | 99% |
+| Latency p50 / p95 | 1.3 s / 3.4 s | 6.4 s / 17.1 s |
+| Cost per 1,000 questions | $1.06 | $17.86 |
+
+Claude quotes its sources exactly and translates Hausa more faithfully. It is about 5 times
+slower and 17 times dearer, and it triaged one routine question as an emergency. The shared
+judge scores the two models about equal, but reading its disagreements with a Claude Opus
+re-judge found its own errors on Hausa. Production stays on gpt-oss-120b, and Claude runs
+only in the benchmark. The tradeoffs, the hand review and the Anthropic Usage Policy note are
+in [evals/README.md](evals/README.md#head-to-head-claude-sonnet-56-vs-gpt-oss-120b-2026-12-25).
 
 Since this run, Hausa answers are drafted in English and translated after they pass the
 verifier, with a check on each translation, and the drafting rules forbid advice the passages
