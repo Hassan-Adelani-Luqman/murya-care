@@ -21,10 +21,14 @@ import {
   type QueryResponse,
 } from "@/lib/schemas";
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(
-  /\/+$/,
-  "",
-);
+/** The API origin and path, without stray whitespace or trailing slashes. */
+export function normalizeBaseUrl(raw: string | undefined): string {
+  return (raw ?? "http://localhost:8000").trim().replace(/\/+$/, "");
+}
+
+// A space pasted into the hosting dashboard would otherwise end up inside every request URL,
+// and the Content Security Policy (built from the trimmed origin) would block them all.
+export const API_BASE_URL = normalizeBaseUrl(process.env.NEXT_PUBLIC_API_URL);
 
 /** Bundled copy of evals/reports/latest_report.json, used when the API is asleep. */
 export const FALLBACK_REPORT_PATH = "/fallback_report.json";

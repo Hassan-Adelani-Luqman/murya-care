@@ -3,6 +3,7 @@ import {
   ApiError,
   audioExtension,
   getLatestReport,
+  normalizeBaseUrl,
   queryText,
   queryVoice,
   submitFeedback,
@@ -10,6 +11,17 @@ import {
 } from "@/lib/api";
 import { citationLabel, groupCitations, highlightQuote, highlightQuotes, spokenSummary } from "@/lib/guidance";
 import { EMERGENCY_GUIDANCE, ZINC_QUOTE, bodyOf, json, makeReport, makeResponse, mockFetch } from "./fixtures";
+
+describe("normalizeBaseUrl", () => {
+  test("drops whitespace and trailing slashes from the configured address", () => {
+    expect(normalizeBaseUrl("https://api.example.org \n")).toBe("https://api.example.org");
+    expect(normalizeBaseUrl("  https://api.example.org/// ")).toBe("https://api.example.org");
+  });
+
+  test("falls back to the local API", () => {
+    expect(normalizeBaseUrl(undefined)).toBe("http://localhost:8000");
+  });
+});
 
 describe("api client", () => {
   test("queryText sends the question and parses the answer", async () => {
