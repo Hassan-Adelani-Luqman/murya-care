@@ -14,8 +14,14 @@ from app.services.llm.base import (
     ModelRefusalError,
     SchemaEnforcementError,
     TokenUsage,
+    ToolCall,
+    ToolCallingProvider,
+    ToolConversation,
+    ToolDefinition,
+    ToolResult,
+    ToolTurnResult,
 )
-from app.services.llm.mock_provider import MockLLMProvider
+from app.services.llm.mock_provider import MockLLMProvider, MockToolTurn
 from app.services.llm.openai_compat import OpenAICompatProvider
 from app.services.llm.pricing import Rates
 
@@ -28,12 +34,37 @@ __all__ = [
     "LLMProvider",
     "LLMRateLimitError",
     "MockLLMProvider",
+    "MockToolTurn",
     "ModelRefusalError",
     "OpenAICompatProvider",
     "SchemaEnforcementError",
     "TokenUsage",
+    "ToolCall",
+    "ToolCallingProvider",
+    "ToolConversation",
+    "ToolDefinition",
+    "ToolResult",
+    "ToolTurnResult",
     "build_llm_provider",
+    "build_tool_provider",
 ]
+
+
+def build_tool_provider(
+    settings: Settings, *, max_retries: int | None = None, openai_client: OpenAI | None = None
+) -> "ToolCallingProvider":
+    """The agent's provider: AGENT_* settings, falling back to the answer provider's."""
+    provider = build_llm_provider(
+        settings,
+        provider=settings.agent_llm_provider,
+        model=settings.agent_model,
+        effort=settings.agent_effort,
+        max_retries=max_retries,
+        openai_client=openai_client,
+    )
+    if not isinstance(provider, AnthropicLLMProvider | OpenAICompatProvider):  # pragma: no cover
+        raise TypeError(f"{provider.provider_name} cannot call tools")
+    return provider
 
 
 def build_llm_provider(

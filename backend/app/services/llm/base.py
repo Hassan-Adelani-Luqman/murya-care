@@ -5,8 +5,9 @@ object out, with the tokens, cost and time it took. Every failure is an ``LLMErr
 callers must fail closed on it.
 """
 
-from dataclasses import dataclass
-from typing import Generic, Protocol, TypeVar
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -110,3 +111,80 @@ class LLMProvider(Protocol):
     ) -> LLMCallResult[Parsed]:
         """One structured call. ``max_tokens`` of ``None`` means the provider's default."""
         ...
+
+
+# --- Multi-turn tool calling, for the bounded agent ---
+
+ToolStopReason = Literal["tool_use", "end_turn", "max_tokens", "refusal"]
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    """JSON Schema of the tool's input object. Kept identical on every turn, so it caches."""
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    input: dict[str, Any]
+    arguments_invalid: bool = False
+    """The provider sent arguments that were not a JSON object; ``input`` is then empty."""
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    tool_call_id: str
+    content: str
+    is_error: bool = False
+
+
+@dataclass(frozen=True)
+class ToolTurnResult:
+    stop_reason: ToolStopReason
+    text: str | None
+    """Any prose the model wrote. Thinking is never included."""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    latency_ms: int = 0
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    """Summed over every attempt the turn needed."""
+    refusal_category: str | None = None
+
+
+class ToolConversation(Protocol):
+    """One agent conversation with a provider. It keeps the provider's own message format,
+    including the assistant turns exactly as returned (Claude's thinking blocks among them)."""
+
+    def turn(self) -> ToolTurnResult:
+        """Send the conversation and add the model's reply to it. Raises ``LLMError``."""
+        ...
+
+    def add_tool_results(self, results: Sequence[ToolResult]) -> None:
+        """Answer every tool call of the last turn, in one message."""
+        ...
+
+    def add_user_text(self, text: str) -> None: ...
+
+
+class ToolCallingProvider(Protocol):
+    @property
+    def provider_name(self) -> str: ...
+
+    @property
+    def model_name(self) -> str: ...
+
+    @property
+    def effort(self) -> str | None: ...
+
+    def start_tool_conversation(
+        self,
+        *,
+        system_prompt: str,
+        tools: Sequence[ToolDefinition],
+        user_text: str,
+        max_tokens: int = 4096,
+        effort_override: str | None = None,
+    ) -> ToolConversation: ...
