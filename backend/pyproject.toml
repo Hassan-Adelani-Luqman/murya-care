@@ -26,6 +26,9 @@ voice = [
     "torch>=2.0",
     "transformers>=4.40",
 ]
+mcp = [
+    "mcp>=2.4.1",
+]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
@@ -38,6 +41,7 @@ explicit = true
 
 [dependency-groups]
 dev = [
+    "mcp>=2.4.1",
     "mypy>=2.5",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",

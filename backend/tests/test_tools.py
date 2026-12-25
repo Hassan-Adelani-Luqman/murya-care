@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -15,8 +15,8 @@ from app.schemas.clinical import (
 from app.schemas.corpus import RetrievalResult
 from app.services.retrieval import CorpusIndex
 from app.services.tools import TOOL_SPECS, ClinicalToolRegistry, ThresholdChecker, ToolSession
-from app.services.tools.schemas import ThresholdFinding, ThresholdInput
-from app.services.tools.thresholds import RULE_MISSING, Rule
+from app.services.tools.schemas import ThresholdFinding, ThresholdInput, UrgentFinding
+from app.services.tools.thresholds import RULE_MISSING, URGENT_FLAGS, Rule
 from tests.fakes import ZINC, ZINC_QUOTE, draft
 from tests.test_retrieval import make_retriever
 
@@ -410,7 +410,11 @@ def test_screen_with_no_signs(registry: ClinicalToolRegistry, session: ToolSessi
 
 
 def verify(
-    registry: ClinicalToolRegistry, session: ToolSession, question: str, guidance: GuidanceDraft
+    registry: ClinicalToolRegistry,
+    session: ToolSession,
+    question: str,
+    guidance: GuidanceDraft,
+    urgent_findings: list[str] | None = None,
 ) -> dict[str, Any]:
     return run(
         registry,
@@ -418,6 +422,7 @@ def verify(
         "verify_clinical_draft",
         question=question,
         draft=guidance.model_dump(mode="json"),
+        urgent_findings=urgent_findings or [],
     )
 
 
@@ -473,19 +478,52 @@ def test_a_tidied_quote_is_not_an_issue(
 def test_an_urgent_measurement_forces_an_emergency(
     registry: ClinicalToolRegistry, session: ToolSession
 ) -> None:
-    registry.execute("check_clinical_thresholds", {"age_months": 10, "muac_mm": 112}, session)
+    report = run(registry, session, "check_clinical_thresholds", age_months=10, muac_mm=112)
+    urgent = [f["red_flag"] for f in report["findings"] if f["red_flag"]]
+    assert urgent == ["severe_malnutrition_muac"]
     routine = draft(
         "The MUAC reading is red, which means severe malnutrition.",
         ["Red on the MUAC strap means severe malnutrition."],
         MUAC,
         MUAC_QUOTE,
     )
-    result = verify(registry, session, "10 month old, MUAC 112 mm. What do I do?", routine)
+    question = "10 month old, MUAC 112 mm. What do I do?"
+    result = verify(registry, session, question, routine, urgent)
     assert result["passed"] is True
     guidance = result["guidance"]
     assert guidance["triage_level"] == "EMERGENCY"
     assert guidance["escalation_required"] is True
     assert "MUAC" in guidance["escalation_reason"]
+
+
+def test_an_earlier_patients_measurement_does_not_carry_over(
+    registry: ClinicalToolRegistry, session: ToolSession
+) -> None:
+    # One MCP session can cover several patients: urgency is passed in, not remembered.
+    registry.execute("check_clinical_thresholds", {"age_months": 10, "muac_mm": 112}, session)
+    registry.execute("get_guideline_passage", {"chunk_id": ZINC}, session)
+    result = verify(registry, session, ZINC_QUESTION, ZINC_ANSWER)
+    assert result["guidance"]["triage_level"] == "ROUTINE"
+
+
+def test_urgent_findings_must_be_known_names(
+    registry: ClinicalToolRegistry, session: ToolSession
+) -> None:
+    outcome = registry.execute(
+        "verify_clinical_draft",
+        {
+            "question": ZINC_QUESTION,
+            "draft": ZINC_ANSWER.model_dump(mode="json"),
+            "urgent_findings": ["made_up"],
+        },
+        session,
+    )
+    assert outcome.is_error
+    assert json.loads(outcome.content)["error"] == "invalid_arguments"
+
+
+def test_urgent_finding_names_match_the_threshold_rules() -> None:
+    assert set(get_args(UrgentFinding)) == set(URGENT_FLAGS.values())
 
 
 def test_a_danger_sign_in_the_question_forces_an_emergency(

@@ -4,7 +4,7 @@ Inputs are strict (unknown fields are rejected), so their JSON schemas can be se
 as tool definitions unchanged.
 """
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -13,6 +13,14 @@ from app.schemas.clinical import ClinicalGuidancePayload, GuidanceDraft
 MAX_TEXT_CHARS = 1000
 MAX_QUERY_CHARS = 300
 MAX_SEARCH_RESULTS = 8
+
+# The red_flag names check_clinical_thresholds gives urgent findings (thresholds.URGENT_FLAGS).
+UrgentFinding = Literal[
+    "young_infant_fast_breathing",
+    "severe_malnutrition_muac",
+    "young_infant_high_temperature",
+    "young_infant_low_temperature",
+]
 
 
 class ToolInput(BaseModel):
@@ -78,6 +86,11 @@ class ThresholdInput(ToolInput):
 class VerifyDraftInput(ToolInput):
     question: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)]
     draft: GuidanceDraft
+    urgent_findings: list[UrgentFinding] = Field(
+        default_factory=list,
+        description="Every red_flag that check_clinical_thresholds returned for this patient. "
+        "Each one forces an emergency, like a danger sign in the question.",
+    )
 
 
 # --- Outputs ---

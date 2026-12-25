@@ -4,9 +4,10 @@ Every call goes through ``ClinicalToolRegistry.execute``, which validates the ar
 scrubs personal details from any free text before it is used or recorded, and turns every
 failure into a structured error, so a tool never raises into the agent loop.
 
-A ``ToolSession`` belongs to one request (or one MCP session). It keeps the evidence pool:
-the passages the tools actually returned. ``verify_clinical_draft`` accepts citations only
-from that pool, so a model cannot cite a passage it never saw.
+A ``ToolSession`` keeps the evidence pool: the passages the tools actually returned. The agent
+has one per request; the MCP server one per server process (for stdio, one per client), since
+MCP requests carry no session. ``verify_clinical_draft`` accepts citations only from that pool,
+so a model cannot cite a passage it never saw.
 """
 
 import json
@@ -245,6 +246,10 @@ class ClinicalToolRegistry:
     def thresholds(self) -> ThresholdChecker:
         return self._thresholds
 
+    @property
+    def chunk_ids(self) -> list[str]:
+        return list(self._chunks)
+
     def chunk(self, chunk_id: str) -> Chunk | None:
         return self._chunks.get(chunk_id)
 
@@ -408,11 +413,14 @@ class ClinicalToolRegistry:
             "draft_status": draft.status.value,
             "draft_citations": len(draft.citations),
             "draft_steps": len(draft.action_steps),
+            "urgent_findings": list(values.urgent_findings),
         }
-        # Danger signs come from the question itself and from urgent measurements, never from
-        # other text a client screened, so a passage about referral cannot force an emergency.
+        # Danger signs come from the question itself and from the urgent measurements passed
+        # in, never from other text a client screened, so a passage about referral cannot
+        # force an emergency. Measurements are passed explicitly, not read from the session:
+        # an MCP session can span several patients.
         flags = detect_red_flags(values.question)
-        flags += [flag for flag in session.threshold_flags if flag not in flags]
+        flags += [flag for flag in dict.fromkeys(values.urgent_findings) if flag not in flags]
         if detect_prompt_injection(values.question).flagged:
             guidance = build_refusal(ResponseStatus.REFUSED_SAFETY_POLICY, "en", flags)
             verification = DraftVerification(
