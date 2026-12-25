@@ -10,14 +10,17 @@ import {
   feedbackResponseSchema,
   guidelinePassageSchema,
   healthSchema,
+  modeComparisonReportSchema,
   queryResponseSchema,
   voiceQueryResponseSchema,
+  type AnswerMode,
   type ComparisonReport,
   type EvalReport,
   type GuidelinePassage,
   type Health,
   type IssueType,
   type Language,
+  type ModeComparisonReport,
   type QueryResponse,
 } from "@/lib/schemas";
 
@@ -34,6 +37,8 @@ export const API_BASE_URL = normalizeBaseUrl(process.env.NEXT_PUBLIC_API_URL);
 export const FALLBACK_REPORT_PATH = "/fallback_report.json";
 /** Bundled copy of evals/reports/comparison_report.json, when one has been committed. */
 export const FALLBACK_COMPARISON_PATH = "/fallback_comparison.json";
+/** Bundled copy of evals/reports/agent_comparison_report.json, when one has been committed. */
+export const FALLBACK_AGENT_COMPARISON_PATH = "/fallback_agent_comparison.json";
 
 export const MAX_QUESTION_CHARS = 1000;
 export const MAX_FEEDBACK_COMMENT_CHARS = 500;
@@ -114,20 +119,30 @@ export async function getHealth(): Promise<Health> {
   return parseJson(response, healthSchema);
 }
 
-export async function queryText(query: string, languageHint?: Language): Promise<QueryResponse> {
-  const response = await send(
-    "/api/v1/query/text",
-    jsonPost({ query, language_hint: languageHint ?? null }),
-    TIMEOUTS_MS.query,
-  );
+// "mode" is sent only for agent mode, so the standard mode keeps working against a server
+// older than agent mode, which rejects fields it does not know.
+export async function queryText(
+  query: string,
+  languageHint?: Language,
+  mode: AnswerMode = "pipeline",
+): Promise<QueryResponse> {
+  const body = { query, language_hint: languageHint ?? null, ...(mode === "agent" ? { mode } : {}) };
+  const response = await send("/api/v1/query/text", jsonPost(body), TIMEOUTS_MS.query);
   return parseJson(response, queryResponseSchema);
 }
 
-export async function queryVoice(audio: Blob, languageHint?: Language): Promise<QueryResponse> {
+export async function queryVoice(
+  audio: Blob,
+  languageHint?: Language,
+  mode: AnswerMode = "pipeline",
+): Promise<QueryResponse> {
   const form = new FormData();
   form.append("audio", audio, `recording.${audioExtension(audio.type)}`);
   if (languageHint) {
     form.append("language_hint", languageHint);
+  }
+  if (mode === "agent") {
+    form.append("mode", mode);
   }
   // No Content-Type header: the browser adds the multipart boundary itself.
   const response = await send(
@@ -240,6 +255,39 @@ export async function fetchEvalComparison(): Promise<LoadedComparison | null> {
       });
       if (!response.ok) return null;
       return { report: await parseJson(response, comparisonReportSchema), source: "bundled" };
+    } catch {
+      return null;
+    }
+  }
+}
+
+export interface LoadedAgentComparison {
+  report: ModeComparisonReport;
+  source: "api" | "bundled";
+}
+
+/**
+ * The pipeline vs agent comparison from the API, else the bundled copy, else null. It never
+ * throws: no comparison simply means its tab is not shown.
+ */
+export async function fetchAgentComparison(): Promise<LoadedAgentComparison | null> {
+  try {
+    const response = await send(
+      "/api/v1/evals/agent-comparison",
+      { method: "GET" },
+      TIMEOUTS_MS.read,
+    );
+    return { report: await parseJson(response, modeComparisonReportSchema), source: "api" };
+  } catch {
+    try {
+      const response = await fetch(FALLBACK_AGENT_COMPARISON_PATH, {
+        signal: AbortSignal.timeout(TIMEOUTS_MS.read),
+      });
+      if (!response.ok) return null;
+      return {
+        report: await parseJson(response, modeComparisonReportSchema),
+        source: "bundled",
+      };
     } catch {
       return null;
     }

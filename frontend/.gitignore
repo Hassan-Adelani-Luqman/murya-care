@@ -43,3 +43,4 @@ next-env.d.ts
 # generated from evals/reports/latest_report.json by scripts/copy-report.mjs
 /public/fallback_report.json
 /public/fallback_comparison.json
+/public/fallback_agent_comparison.json

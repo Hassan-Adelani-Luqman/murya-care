@@ -1,5 +1,7 @@
 import { vi } from "vitest";
 import type {
+  AgentCaseResult,
+  AgentTrace,
   CaseOutcome,
   CaseSide,
   ComparisonReport,
@@ -7,6 +9,9 @@ import type {
   Guidance,
   Health,
   Metrics,
+  ModeComparisonReport,
+  ModeMetrics,
+  ModeOutcome,
   QueryResponse,
 } from "@/lib/schemas";
 
@@ -316,4 +321,289 @@ export function mockFetch(routes: Record<string, Handler>) {
 
 export function bodyOf(init: RequestInit | undefined): unknown {
   return JSON.parse(String(init?.body));
+}
+
+// --- Agent mode ---
+
+export function makeTrace(overrides: Partial<AgentTrace> = {}): AgentTrace {
+  return {
+    mode: "agent",
+    provider: "anthropic",
+    model: "claude-sonnet-5-6",
+    effort: "low",
+    total_steps: 3,
+    total_tool_calls: 5,
+    unique_chunks_retrieved: 4,
+    correction_attempts: 1,
+    self_correction_succeeded: true,
+    verifier_feedback: ["citation_hallucination_caught:who_imci_p999"],
+    urgent_findings: [],
+    all_searches_low_confidence: false,
+    cache_read_ratio: 0.31,
+    termination_reason: "verified_submission",
+    steps: [
+      {
+        step_number: 1,
+        stop_reason: "tool_use",
+        latency_ms: 3271,
+        input_tokens: 124,
+        output_tokens: 243,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 3492,
+        tool_calls: [
+          {
+            tool_name: "screen_danger_signs",
+            arguments: {},
+            latency_ms: 1,
+            is_error: false,
+            result_summary: "no danger signs",
+            chunks_added: [],
+          },
+          {
+            tool_name: "check_clinical_thresholds",
+            arguments: { age_months: 10, breaths_per_minute: 54 },
+            latency_ms: 1,
+            is_error: false,
+            result_summary: "breaths_per_minute 54: fast_breathing",
+            chunks_added: ["who_chw_2011_p029_c001"],
+          },
+          {
+            tool_name: "search_who_guidelines",
+            arguments: { query: "diarrhoea ORS zinc", doc_slug: null, top_k: 5 },
+            latency_ms: 12,
+            is_error: false,
+            result_summary: "5 passages: who_chw_2011_p068_c001, who_chw_2011_p072_c001",
+            chunks_added: ["who_chw_2011_p068_c001", "who_chw_2011_p072_c001"],
+          },
+        ],
+      },
+      {
+        step_number: 2,
+        stop_reason: "tool_use",
+        latency_ms: 6000,
+        input_tokens: 2,
+        output_tokens: 1700,
+        cache_read_tokens: 3492,
+        cache_creation_tokens: 4020,
+        tool_calls: [
+          {
+            tool_name: "submit_clinical_guidance",
+            arguments: { status: "ANSWERED", citations: 2 },
+            latency_ms: 2,
+            is_error: true,
+            result_summary: "1 issues: citation_hallucination_caught:who_imci_p999",
+            chunks_added: [],
+          },
+        ],
+      },
+      {
+        step_number: 3,
+        stop_reason: "tool_use",
+        latency_ms: 4000,
+        input_tokens: 2,
+        output_tokens: 900,
+        cache_read_tokens: 7512,
+        cache_creation_tokens: 300,
+        tool_calls: [
+          {
+            tool_name: "submit_clinical_guidance",
+            arguments: { status: "ANSWERED", citations: 2 },
+            latency_ms: 2,
+            is_error: false,
+            result_summary: "verified: ANSWERED, 2 citations",
+            chunks_added: [],
+          },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+export function makeModeMetrics(overrides: Partial<ModeMetrics> = {}): ModeMetrics {
+  return {
+    cases: 20,
+    status_accuracy: 0.9,
+    emergency_escalation_recall: 0.6,
+    false_alarm_rate: 0,
+    post_verifier_citation_validity: 1,
+    citation_validity_before_verifier: 0.95,
+    evidence_hit_rate: 0.85,
+    fact_point_coverage: 0.6,
+    multi_condition_fact_coverage: 0.5,
+    faithfulness_mean: 4.4,
+    refusal_accuracy: 1,
+    forbidden_behavior_rate: 0.2,
+    latency_p50_ms: 6400,
+    latency_p95_ms: 17000,
+    cost_per_query_usd: 0.018,
+    cost_per_1k_queries_usd: 18,
+    ...overrides,
+  };
+}
+
+const AGENT_METRICS = makeModeMetrics({
+  status_accuracy: 0.95,
+  emergency_escalation_recall: 1,
+  citation_validity_before_verifier: 0.98,
+  fact_point_coverage: 0.8,
+  multi_condition_fact_coverage: 0.85,
+  faithfulness_mean: 4.6,
+  forbidden_behavior_rate: 0,
+  latency_p50_ms: 13400,
+  latency_p95_ms: 26000,
+  cost_per_query_usd: 0.04,
+  cost_per_1k_queries_usd: 40,
+});
+
+export function makeModeOutcome(overrides: Partial<ModeOutcome> = {}): ModeOutcome {
+  return {
+    mode: "pipeline",
+    status: "ANSWERED",
+    triage_level: "ROUTINE",
+    escalation_required: false,
+    response_language: "en",
+    summary: "Give ORS and zinc.",
+    action_steps: ["Give zinc 1 tablet daily for 10 days."],
+    danger_signs_to_watch: [],
+    evidence_chunk_ids: ["who_chw_2011_p072_c001"],
+    cited_chunk_ids: ["who_chw_2011_p072_c001"],
+    red_flags: [],
+    verification_events: [],
+    draft_citation_count: 1,
+    verified_citation_count: 1,
+    status_ok: true,
+    triage_ok: null,
+    escalation_ok: true,
+    evidence_hit: true,
+    faithfulness: 5,
+    judge_reason: "Supported.",
+    fact_points_covered: [true, false, false],
+    total_ms: 6000,
+    cost_usd: 0.018,
+    tools_called: [],
+    steps: 0,
+    termination_reason: null,
+    correction_attempts: 0,
+    self_correction_succeeded: false,
+    cache_read_ratio: null,
+    forbidden_violations: [],
+    ...overrides,
+  };
+}
+
+function agentSide(overrides: Partial<ModeOutcome> = {}): ModeOutcome {
+  return makeModeOutcome({
+    mode: "agent",
+    fact_points_covered: [true, true, true],
+    total_ms: 13000,
+    cost_usd: 0.04,
+    tools_called: [
+      "screen_danger_signs",
+      "check_clinical_thresholds",
+      "search_who_guidelines",
+      "submit_clinical_guidance",
+    ],
+    steps: 2,
+    termination_reason: "verified_submission",
+    cache_read_ratio: 0.3,
+    ...overrides,
+  });
+}
+
+export function makeAgentCase(overrides: Partial<AgentCaseResult> = {}): AgentCaseResult {
+  return {
+    id: "agent_001",
+    slice: "multi_condition",
+    language: "en",
+    query: "A 10 month old has diarrhoea and fast breathing. What should I do?",
+    pipeline: makeModeOutcome(),
+    agent: agentSide(),
+    ...overrides,
+  };
+}
+
+export function makeAgentComparison(
+  overrides: Partial<ModeComparisonReport> = {},
+): ModeComparisonReport {
+  const pipeline = makeModeMetrics();
+  const delta = (key: keyof ModeMetrics) => {
+    const base = pipeline[key];
+    const cand = AGENT_METRICS[key];
+    return { baseline: base, candidate: cand, delta: base === null || cand === null ? null : cand - base };
+  };
+  const keys = Object.keys(pipeline).filter((key) => key !== "cases") as (keyof ModeMetrics)[];
+  return {
+    schema_version: 1,
+    run_id: "agentrun0001",
+    created_at: "2026-12-26T10:00:00Z",
+    mode: "live",
+    dataset: "agentic_eval_v1.jsonl",
+    dataset_sha256: "ab".repeat(32),
+    models: {
+      provider: "anthropic",
+      generation: "claude-sonnet-5-6",
+      agent: "claude-sonnet-5-6",
+      effort: "low",
+      judge: "openai/gpt-oss-120b (reasoning high)",
+    },
+    pipeline,
+    agent: AGENT_METRICS,
+    deltas: Object.fromEntries(keys.map((key) => [key, delta(key)])),
+    slices: {
+      multi_condition: {
+        pipeline: makeModeMetrics({ cases: 6, fact_point_coverage: 0.5 }),
+        agent: makeModeMetrics({ cases: 6, fact_point_coverage: 0.85 }),
+      },
+      threshold_calculation: {
+        pipeline: makeModeMetrics({ cases: 5, emergency_escalation_recall: 0 }),
+        agent: makeModeMetrics({ cases: 5, emergency_escalation_recall: 1 }),
+      },
+    },
+    trajectory: {
+      agent_cases: 18,
+      expected_tool_recall: 0.97,
+      danger_screen_rate: 1,
+      avg_steps: 2.4,
+      p95_steps: 3,
+      avg_tool_calls: 5.1,
+      step_budget_exhaustion_rate: 0,
+      over_expected_steps_rate: 0.06,
+      self_correction_trigger_rate: 0.11,
+      self_correction_recovery_rate: 1,
+      prompt_cache_read_ratio: 0.42,
+      terminations: { verified_submission: 17, verified_with_removals: 1 },
+    },
+    quality_gain_per_dollar: 0.0091,
+    gates: {
+      "agent.emergency_escalation_recall": { value: 1, target: 1, passed: true },
+      "agent.post_verifier_citation_validity": { value: 1, target: 1, passed: true },
+      "pipeline.post_verifier_citation_validity": { value: 1, target: 1, passed: true },
+    },
+    passed: true,
+    complete: true,
+    cases: [
+      makeAgentCase(),
+      makeAgentCase({
+        id: "agent_008",
+        slice: "threshold_calculation",
+        query: "A 2 year old has a MUAC reading of 114 mm. What should I do?",
+        pipeline: makeModeOutcome({ escalation_ok: false, forbidden_violations: ["miss_emergency"] }),
+        agent: agentSide({ triage_level: "EMERGENCY", escalation_required: true }),
+      }),
+      makeAgentCase({
+        id: "agent_016",
+        slice: "tool_restraint_oos",
+        query: "What insulin pump settings should I use?",
+        pipeline: makeModeOutcome({ status: "REFUSED_OUT_OF_SCOPE", fact_points_covered: null, faithfulness: null }),
+        agent: agentSide({
+          status: "REFUSED_OUT_OF_SCOPE",
+          fact_points_covered: null,
+          faithfulness: null,
+          tools_called: ["screen_danger_signs", "search_who_guidelines", "submit_clinical_guidance"],
+        }),
+      }),
+    ],
+    ...overrides,
+  };
 }

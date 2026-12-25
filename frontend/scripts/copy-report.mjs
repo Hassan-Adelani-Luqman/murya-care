@@ -8,6 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const reports = [
   ["latest_report.json", "fallback_report.json", "the /evals fallback"],
   ["comparison_report.json", "fallback_comparison.json", "the model comparison fallback"],
+  ["agent_comparison_report.json", "fallback_agent_comparison.json", "the agent comparison fallback"],
 ];
 
 for (const [name, copy, role] of reports) {

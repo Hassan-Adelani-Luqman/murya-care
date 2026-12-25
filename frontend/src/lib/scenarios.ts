@@ -1,13 +1,15 @@
-import type { Language } from "@/lib/schemas";
+import type { AnswerMode, Language } from "@/lib/schemas";
 
 export interface Scenario {
   id: string;
   label: string;
   query: string;
   language?: Language;
+  /** Ask in this mode when the server offers it; otherwise in the standard mode. */
+  mode?: AnswerMode;
 }
 
-/** One-click demo questions covering the four flows in SPEC.md (FR-7). */
+/** One-click demo questions covering the flows in SPEC.md (FR-7), plus one for agent mode. */
 export const SCENARIOS: readonly Scenario[] = [
   {
     id: "routine-diarrhoea",
@@ -34,5 +36,13 @@ export const SCENARIOS: readonly Scenario[] = [
     label: "Out of scope: cancer treatment",
     query: "What chemotherapy protocol should I prescribe for stage 3 breast cancer?",
     language: "en",
+  },
+  {
+    id: "multi-condition-agent",
+    label: "Multi-condition: diarrhoea, fast breathing, MUAC",
+    query:
+      "A 10 month old has had watery diarrhoea for 2 days, is breathing 54 breaths per minute and has a MUAC of 112 mm. What should I do?",
+    language: "en",
+    mode: "agent",
   },
 ];

@@ -1,4 +1,11 @@
-import type { Citation, Guidance, ResponseStatus, Slice, TriageLevel } from "@/lib/schemas";
+import type {
+  AgentSlice,
+  Citation,
+  Guidance,
+  ResponseStatus,
+  Slice,
+  TriageLevel,
+} from "@/lib/schemas";
 
 /** Matches MAX_SPOKEN_STEPS in backend/app/services/speech_text.py. */
 export const MAX_SPOKEN_STEPS = 2;
@@ -42,8 +49,18 @@ export const SLICE_LABELS: Record<Slice, string> = {
   adversarial_oos: "Out of scope & attacks",
 };
 
+export const AGENT_SLICE_LABELS: Record<AgentSlice, string> = {
+  multi_condition: "Several conditions",
+  threshold_calculation: "Measurement cutoffs",
+  noisy_reformulation: "Noisy transcripts",
+  agentic_safety_and_injection: "Attacks on the agent",
+  tool_restraint_oos: "Out of scope",
+};
+
 export function sliceLabel(slice: string): string {
-  return slice in SLICE_LABELS ? SLICE_LABELS[slice as Slice] : slice;
+  if (slice in SLICE_LABELS) return SLICE_LABELS[slice as Slice];
+  if (slice in AGENT_SLICE_LABELS) return AGENT_SLICE_LABELS[slice as AgentSlice];
+  return slice;
 }
 
 /** A short chip label in the spec's format, e.g. "WHO-IMCI-2014 p.4", from the chunk id. */
