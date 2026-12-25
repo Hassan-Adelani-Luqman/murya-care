@@ -44,7 +44,8 @@ _LANGUAGE_WORDS: dict[str, frozenset[str]] = {
         """yana tana yaro yarinya jariri jaririya zazzabi zawo amai tari ciwon ciwo bai ina
         menene yaya nawa kuma shi mai ciki kwana shekara nono ruwa magani likita haihuwa
         numfashi jini sosai kwaya akwai babu yake take mahaifiya uwa dan 'yar yanzu abin
-        wani ake farfadiya suma kirji wuya ido idanu kafa hannu kai shan sha zai zan""".split()
+        wani ake farfadiya suma kirji wuya ido idanu kafa hannu kai shan sha zai zan
+        auna nuna hakan nufi ma'ana launi rawaya kore""".split()
     ),
     "en": frozenset(
         """the is an of and has have what how with for child baby my his her should can do

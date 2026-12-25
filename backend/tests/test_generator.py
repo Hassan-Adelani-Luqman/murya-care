@@ -92,6 +92,9 @@ def make(fake: FakeCompletions, reasoning_effort: str | None = None) -> Guidance
         ("Yaro dan wata tara yana zazzabi kwana biyu", "ha"),
         ("Yaro yana da diarrhea, what dose of zinc?", "ha"),
         ("ɗana yana tari", "ha"),
+        # A MUAC reading: no symptom words, only "measure", "show" and "mean".
+        ("Na auna MUAC sai ya nuna ja. Me hakan ke nufi?", "ha"),
+        ("MUAC ya nuna rawaya, me zan yi?", "ha"),
         ("My child has zazzabi", "en"),
         ("zinc dose", "en"),
         ("Mon enfant a de la fièvre depuis deux jours", "other"),
