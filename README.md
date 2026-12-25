@@ -246,6 +246,15 @@ docker build -f backend/Dockerfile -t muryacare-api .
 docker run --rm -p 8000:8000 --env-file .env muryacare-api
 ```
 
+### Use the tools from Claude Code or Claude Desktop (MCP)
+
+MuryaCare's verified tools also run as a local, read-only
+[MCP](https://modelcontextprotocol.io) server: danger-sign screening, guideline search, passage
+lookup, threshold checks and the draft verifier. In Claude Code, start `claude` from the
+repository root and approve the `muryacare` server from [`.mcp.json`](.mcp.json); the
+[Skill](.claude/skills/muryacare-clinical-triage/SKILL.md) in `.claude/skills/` teaches the
+safety protocol. [docs/mcp_setup.md](docs/mcp_setup.md) covers Claude Desktop and HTTP.
+
 ## Tests and checks
 
 These are what CI runs ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Tests run
@@ -295,6 +304,8 @@ frontend/   Next.js app: assistant (/), benchmark dashboard (/evals), component 
 evals/      Benchmark dataset, metrics, judge, runner and the latest report
 data/       Source manifest and the hand-checked WHO excerpts (PDFs are never committed)
 deploy/     Azure Container Apps and Vercel instructions
+docs/       MCP server setup for Claude Code and Claude Desktop
+.claude/    The Claude Skill for the MCP tools (.mcp.json at the root registers the server)
 ```
 
 ## Credits and licences

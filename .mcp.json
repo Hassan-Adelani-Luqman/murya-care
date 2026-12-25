@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "muryacare": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "backend",
+        "--extra",
+        "mcp",
+        "python",
+        "-m",
+        "app.mcp.server",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}
