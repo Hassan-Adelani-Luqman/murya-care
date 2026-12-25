@@ -267,7 +267,7 @@ function DeltaCard({
   );
 }
 
-function Swatch({ series }: { series: "baseline" | "candidate" }) {
+export function Swatch({ series }: { series: "baseline" | "candidate" }) {
   return (
     <span
       aria-hidden="true"
@@ -450,7 +450,7 @@ export function GroupedSliceChart({ report }: { report: ComparisonReport }) {
   );
 }
 
-function Bar({
+export function Bar({
   series,
   value,
   max,

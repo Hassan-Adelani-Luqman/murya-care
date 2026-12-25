@@ -2,12 +2,15 @@
 
 import { CircleCheck, CircleX, Info, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { AgentEvalComparison } from "@/components/AgentEvalComparison";
 import { EvalComparison } from "@/components/EvalComparison";
 import { SliceChart, StageLatencyChart } from "@/components/EvalCharts";
 import {
   ApiError,
+  fetchAgentComparison,
   fetchEvalComparison,
   getLatestReport,
+  type LoadedAgentComparison,
   type LoadedComparison,
   type LoadedReport,
 } from "@/lib/api";
@@ -24,15 +27,17 @@ const GATE_LABELS: Record<string, string> = {
   citation_validity_rate: "Citation validity",
 };
 
-type View = "latest" | "comparison";
+type View = "latest" | "comparison" | "agent";
 
 /**
- * Reviewer view of the benchmark: the latest run (GET /api/v1/evals/latest) and, when one has
- * been published, a model comparison (GET /api/v1/evals/comparison) in a second tab.
+ * Reviewer view of the benchmark: the latest run (GET /api/v1/evals/latest) and, when they have
+ * been published, a model comparison (GET /api/v1/evals/comparison) and a fixed pipeline vs
+ * agent comparison (GET /api/v1/evals/agent-comparison), each in its own tab.
  */
 export function EvalDashboard() {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [comparison, setComparison] = useState<LoadedComparison | null>(null);
+  const [agentComparison, setAgentComparison] = useState<LoadedAgentComparison | null>(null);
   const [view, setView] = useState<View>("latest");
 
   useEffect(() => {
@@ -41,12 +46,15 @@ export function EvalDashboard() {
       (loaded) => ({ kind: "loaded", loaded }),
       (error: unknown) => ({ kind: "failed", message: failureMessage(error) }),
     );
-    // Wait for both, so the tab bar never appears after the page has drawn and shifts it.
-    void Promise.all([latest, fetchEvalComparison()]).then(([next, compared]) => {
-      if (!active) return;
-      setComparison(compared);
-      setState(next);
-    });
+    // Wait for all three, so the tab bar never appears after the page has drawn and shifts it.
+    void Promise.all([latest, fetchEvalComparison(), fetchAgentComparison()]).then(
+      ([next, compared, agentCompared]) => {
+        if (!active) return;
+        setComparison(compared);
+        setAgentComparison(agentCompared);
+        setState(next);
+      },
+    );
     return () => {
       active = false;
     };
@@ -69,16 +77,29 @@ export function EvalDashboard() {
     ) : (
       <Report report={state.loaded.report} source={state.loaded.source} />
     );
-  if (!comparison) return latest;
-  return (
-    <Tabs
-      view={view}
-      onChange={setView}
-      comparisonLabel={`Model comparison (${comparison.report.candidate.label} vs ${comparison.report.baseline.label})`}
-      latest={latest}
-      comparison={<EvalComparison loaded={comparison} />}
-    />
-  );
+  const panels: TabPanel[] = [{ view: "latest", label: "Latest run", content: latest }];
+  if (comparison) {
+    panels.push({
+      view: "comparison",
+      label: `Model comparison (${comparison.report.candidate.label} vs ${comparison.report.baseline.label})`,
+      content: <EvalComparison loaded={comparison} />,
+    });
+  }
+  if (agentComparison) {
+    panels.push({
+      view: "agent",
+      label: "Agent vs RAG",
+      content: <AgentEvalComparison loaded={agentComparison} />,
+    });
+  }
+  if (panels.length === 1) return latest;
+  return <Tabs view={view} onChange={setView} panels={panels} />;
+}
+
+interface TabPanel {
+  view: View;
+  label: string;
+  content: React.ReactNode;
 }
 
 function failureMessage(error: unknown): string {
@@ -88,37 +109,32 @@ function failureMessage(error: unknown): string {
   return error instanceof ApiError ? error.message : "The benchmark report could not be loaded.";
 }
 
-const VIEWS: readonly View[] = ["latest", "comparison"];
-
 /** ARIA tabs: arrow keys, Home and End move between tabs; only the chosen tab is in the tab order. */
 function Tabs({
   view,
   onChange,
-  comparisonLabel,
-  latest,
-  comparison,
+  panels,
 }: {
   view: View;
   onChange: (view: View) => void;
-  comparisonLabel: string;
-  latest: React.ReactNode;
-  comparison: React.ReactNode;
+  panels: TabPanel[];
 }) {
   const id = useId();
   const tabs = useRef<Partial<Record<View, HTMLButtonElement | null>>>({});
-  const labels: Record<View, string> = { latest: "Latest run", comparison: comparisonLabel };
+  const views = panels.map((panel) => panel.view);
+  const current = panels.find((panel) => panel.view === view) ?? panels[0];
 
   function onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
-    const index = VIEWS.indexOf(view);
+    const index = views.indexOf(current.view);
     const next =
       event.key === "ArrowRight"
-        ? VIEWS[(index + 1) % VIEWS.length]
+        ? views[(index + 1) % views.length]
         : event.key === "ArrowLeft"
-          ? VIEWS[(index - 1 + VIEWS.length) % VIEWS.length]
+          ? views[(index - 1 + views.length) % views.length]
           : event.key === "Home"
-            ? VIEWS[0]
+            ? views[0]
             : event.key === "End"
-              ? VIEWS[VIEWS.length - 1]
+              ? views[views.length - 1]
               : null;
     if (!next) return;
     event.preventDefault();
@@ -128,35 +144,35 @@ function Tabs({
 
   return (
     <div className="flex flex-col gap-6">
-      <div role="tablist" aria-label="Benchmark views" className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1">
-        {VIEWS.map((name) => (
+      <div role="tablist" aria-label="Benchmark views" className="flex flex-col gap-1 rounded-lg border border-border bg-surface p-1 sm:flex-row">
+        {panels.map((panel) => (
           <button
-            key={name}
+            key={panel.view}
             ref={(element) => {
-              tabs.current[name] = element;
+              tabs.current[panel.view] = element;
             }}
             type="button"
             role="tab"
-            id={`${id}-${name}-tab`}
-            aria-selected={view === name}
-            aria-controls={`${id}-${name}-panel`}
-            tabIndex={view === name ? 0 : -1}
-            onClick={() => onChange(name)}
+            id={`${id}-${panel.view}-tab`}
+            aria-selected={current.view === panel.view}
+            aria-controls={`${id}-${panel.view}-panel`}
+            tabIndex={current.view === panel.view ? 0 : -1}
+            onClick={() => onChange(panel.view)}
             onKeyDown={onKeyDown}
             className="min-h-11 flex-1 rounded-md px-4 text-sm font-semibold text-muted aria-selected:bg-accent aria-selected:text-accent-contrast focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
-            {labels[name]}
+            {panel.label}
           </button>
         ))}
       </div>
       <div
         role="tabpanel"
-        id={`${id}-${view}-panel`}
-        aria-labelledby={`${id}-${view}-tab`}
+        id={`${id}-${current.view}-panel`}
+        aria-labelledby={`${id}-${current.view}-tab`}
         tabIndex={0}
         className="focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-accent"
       >
-        {view === "latest" ? latest : comparison}
+        {current.content}
       </div>
     </div>
   );
