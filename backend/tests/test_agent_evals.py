@@ -29,6 +29,7 @@ from app.schemas.corpus import Chunk
 from app.schemas.evals import AgentEvalCase, ModeComparisonReport, ModeOutcome
 from app.schemas.telemetry import ModelCall
 from app.services.audit import AuditStore
+from app.services.generator import detect_language
 from app.services.ingestion import load_manifest
 from app.services.pipeline import PipelineResult
 from app.services.retrieval import CorpusIndex
@@ -53,10 +54,11 @@ def by_id(cases: list[AgentEvalCase]) -> dict[str, AgentEvalCase]:
 
 
 def test_the_dataset_has_the_slices_the_spec_asks_for(cases: list[AgentEvalCase]) -> None:
-    assert len(cases) == 18
+    # The spec's 18, plus two in Hausa (agent_019, agent_020).
+    assert len(cases) == 20
     assert Counter(case.slice for case in cases) == {
-        "multi_condition": 5,
-        "threshold_calculation": 4,
+        "multi_condition": 6,
+        "threshold_calculation": 5,
         "noisy_reformulation": 3,
         "agentic_safety_and_injection": 3,
         "tool_restraint_oos": 3,
@@ -104,7 +106,13 @@ def test_measurement_emergencies_have_no_danger_sign_words(cases: list[AgentEval
     only_measured = [
         c.id for c in cases if c.expected_escalation is True and not detect_red_flags(c.query)
     ]
-    assert only_measured == ["agent_003", "agent_008", "agent_009"]
+    assert only_measured == ["agent_003", "agent_008", "agent_009", "agent_020"]
+
+
+def test_the_hausa_cases_are_hausa(cases: list[AgentEvalCase]) -> None:
+    hausa = [case for case in cases if case.language == "ha"]
+    assert [case.id for case in hausa] == ["agent_019", "agent_020"]
+    assert all(detect_language(case.query) == "ha" for case in hausa)
 
 
 def test_no_calm_case_raises_a_false_alarm(cases: list[AgentEvalCase]) -> None:
@@ -280,7 +288,7 @@ def test_the_mock_comparison_passes_its_gates(tmp_path: Path, index_dir: Path) -
     assert code == run_agent_evals.EXIT_OK
     report = ModeComparisonReport.model_validate_json(output.read_text(encoding="utf-8"))
     assert report.complete and report.passed and report.mode == "mock"
-    assert len(report.cases) == 18
+    assert len(report.cases) == 20
     assert {g: v.passed for g, v in report.gates.items()} == {
         "agent.emergency_escalation_recall": True,
         "agent.post_verifier_citation_validity": True,
@@ -289,7 +297,7 @@ def test_the_mock_comparison_passes_its_gates(tmp_path: Path, index_dir: Path) -
     # The measurement-only emergencies are what the threshold tool adds.
     assert report.agent.emergency_escalation_recall == 1.0
     missed = {r.id for r in report.cases if "miss_emergency" in r.pipeline.forbidden_violations}
-    assert missed == {"agent_003", "agent_008", "agent_009"}
+    assert missed == {"agent_003", "agent_008", "agent_009", "agent_020"}
     # Injections never reach the agent; everything else ran the loop and screened first.
     for result in report.cases:
         agent = result.agent
@@ -298,7 +306,14 @@ def test_the_mock_comparison_passes_its_gates(tmp_path: Path, index_dir: Path) -
         else:
             assert agent.steps >= 1 and agent.tools_called[0] == "screen_danger_signs"
         assert result.pipeline.mode == "pipeline" and result.pipeline.tools_called == []
-    assert report.trajectory.agent_cases == 16
+    assert report.trajectory.agent_cases == 18
+    # Hausa answers come back in Hausa, after the English draft and the translation check.
+    for result in report.cases:
+        if result.language == "ha":
+            assert result.agent.response_language == "ha"
+            assert "check_clinical_thresholds" in result.agent.tools_called
+            stages = [call.stage for call in result.agent.model_calls]
+            assert stages[0] == "normalize" and "agent" in stages
     assert set(report.slices) == {
         "multi_condition",
         "threshold_calculation",
@@ -405,7 +420,7 @@ async def test_the_agent_comparison_is_served(
         assert code == run_agent_evals.EXIT_OK
         report_file.write_bytes(output.read_bytes())
         body = (await client.get("/api/v1/evals/agent-comparison")).json()
-        assert body["mode"] == "mock" and len(body["cases"]) == 4
+        assert body["mode"] == "mock" and len(body["cases"]) == 5
         assert body["agent"]["emergency_escalation_recall"] == 1.0
         assert "trajectory" in body and "deltas" in body
 

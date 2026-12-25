@@ -35,7 +35,7 @@ runs `3bc4170777d5` and `78ce61abbf4f`):
 | Cost per 1,000 questions | $1.06 | $17.86 |
 
 **Placeholder until the Phase 6 benchmark.** The fixed pipeline versus bounded agent comparison
-on the 18-case multi-condition set will be filled in here from
+on the 20-case multi-condition set will be filled in here from
 `evals/reports/agent_comparison_report.json`: multi-condition fact coverage, faithfulness,
 refusal accuracy, tool recall, average steps, self-correction recovery, cache read ratio,
 latency and cost per 1,000 questions.

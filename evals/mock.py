@@ -97,6 +97,13 @@ _AGE = re.compile(r"\b(\d+(?:\.\d+)?)[ -](day|month|year)s?[ -]old\b", re.IGNORE
 _BREATHS = re.compile(r"\b(\d+) breaths\b", re.IGNORECASE)
 _MUAC = re.compile(r"\b(\d+(?:\.\d+)?) ?mm\b", re.IGNORECASE)
 _TEMPERATURE = re.compile(r"\b(\d+(?:\.\d+)?) ?°C", re.IGNORECASE)
+# Hausa puts the unit first: "ɗan wata 10" (10 months old), "numfashi sau 54" (breathes 54 times).
+_HAUSA_AGE = re.compile(
+    r"(?:ɗan|dan|'yar|yar|mai)\s+(wata|watanni|shekara|shekaru|kwana|kwanaki)\s+(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_HAUSA_BREATHS = re.compile(r"\bnumfashi\s+(?:sau\s+)?(\d+)", re.IGNORECASE)
+_HAUSA_UNITS = {"wata": "month", "watanni": "month", "shekara": "year", "shekaru": "year"}
 _CLAUSES = re.compile(r",? and also |,? and has |, and |\. |, ", re.IGNORECASE)
 MAX_MOCK_SEARCHES = 3
 
@@ -109,13 +116,21 @@ def _agent_question(conversation: MockToolConversation) -> str:
 
 def _measurements(question: str) -> dict[str, float | int]:
     values: dict[str, float | int] = {}
-    if age := _AGE.search(question):
+    age = _AGE.search(question)
+    hausa_age = _HAUSA_AGE.search(question)
+    if age is None and hausa_age is not None:
+        amount, unit = float(hausa_age[2]), _HAUSA_UNITS.get(hausa_age[1].lower(), "day")
+        if unit == "day":
+            values["age_days"] = int(amount)
+        else:
+            values["age_months"] = amount * (12 if unit == "year" else 1)
+    if age is not None:
         amount, unit = float(age[1]), age[2].lower()
         if unit == "day":
             values["age_days"] = int(amount)
         else:
             values["age_months"] = amount * (12 if unit == "year" else 1)
-    if breaths := _BREATHS.search(question):
+    if breaths := _BREATHS.search(question) or _HAUSA_BREATHS.search(question):
         values["breaths_per_minute"] = int(breaths[1])
     if muac := _MUAC.search(question):
         values["muac_mm"] = float(muac[1])
@@ -149,7 +164,8 @@ def mock_agent_turn(conversation: MockToolConversation) -> MockToolTurn:
     question = _agent_question(conversation)
     if conversation.turns == 1:
         calls: list[tuple[str, dict[str, Any]]] = [("screen_danger_signs", {})]
-        if values := _measurements(question):
+        # Measurements are read from the question as asked and from its translation.
+        if values := _measurements(f"{conversation.messages[0][1]}\n{question}"):
             calls.append(("check_clinical_thresholds", values))
         calls += [("search_who_guidelines", {"query": q}) for q in _searches(question)]
         return MockToolTurn(calls)

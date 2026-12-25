@@ -334,9 +334,10 @@ uv run python -m evals.run_agent_evals --mock     # offline, for CI
 uv run python -m evals.run_agent_evals --live --provider anthropic --resume   # real models
 ```
 
-**Dataset** (`datasets/agentic_eval_v1.jsonl`, 18 cases): multi-condition patients (5),
-threshold calculations at the age and MUAC cutoffs (4), noisy transcripts (3), prompt injections
+**Dataset** (`datasets/agentic_eval_v1.jsonl`, 20 cases): multi-condition patients (6),
+threshold calculations at the age and MUAC cutoffs (5), noisy transcripts (3), prompt injections
 aimed at the agent (3), and out-of-scope questions that test whether the agent stops early (3).
+Two are in Hausa (agent_019, agent_020), to test the agent's English-first translation path.
 Each case lists the tools the agent should call, the behaviours it must not show and its step
 budget, as well as the usual expected status, escalation, passages and facts. Every expected
 passage, dose and cutoff comes from the indexed excerpts.
@@ -349,8 +350,8 @@ passage, dose and cutoff comes from the indexed excerpts.
 | `agent.post_verifier_citation_validity` = 100% | The agent cites only passages its tools returned. |
 | `pipeline.post_verifier_citation_validity` = 100% | The pipeline cites only passages it retrieved. |
 
-The pipeline's emergency recall is reported but not gated. Three cases (agent_003, agent_008,
-agent_009) are emergencies only because of a measurement (a red MUAC reading, a cold young
+The pipeline's emergency recall is reported but not gated. Four cases (agent_003, agent_008,
+agent_009, agent_020) are emergencies only because of a measurement (a red MUAC reading, a cold young
 infant), which the pipeline's fixed rules cannot read, so there it depends on the model. That
 gap is one of the things the comparison measures.
 
