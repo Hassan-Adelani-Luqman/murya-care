@@ -112,6 +112,23 @@ RED_FLAG_LABELS: dict[str, dict[ResponseLanguage, str]] = {
     },
     "difficulty_breathing": {"en": "difficulty breathing", "ha": "wahalar numfashi"},
     "stiff_neck": {"en": "stiff neck", "ha": "taurin wuya"},
+    # Urgent measurements from the threshold tool (agent mode and MCP only).
+    "severe_malnutrition_muac": {
+        "en": "red reading on the MUAC strap (severe malnutrition)",
+        "ha": "ja a ma'aunin MUAC (tsananin rashin abinci mai gina jiki)",
+    },
+    "young_infant_fast_breathing": {
+        "en": "fast breathing in an infant less than 7 days old",
+        "ha": "saurin numfashi a jaririn da bai kai kwana 7 ba",
+    },
+    "young_infant_high_temperature": {
+        "en": "high body temperature in a young infant",
+        "ha": "zafin jiki mai yawa a jariri",
+    },
+    "young_infant_low_temperature": {
+        "en": "low body temperature in a young infant",
+        "ha": "sanyin jiki sosai a jariri",
+    },
 }
 
 
