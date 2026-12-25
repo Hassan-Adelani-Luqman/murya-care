@@ -34,7 +34,9 @@ _add("suppository", 1, "suppository", "suppositories")
 _add("packet", 1, "packet", "packets", "sachet", "sachets", "fakiti", "leda")
 _add("spoon", 1, "spoon", "spoons", "teaspoon", "teaspoons", "spoonful", "cokali")
 _add("drop", 1, "drop", "drops", "digo")
-_add("times", 1, "dose", "doses", "time", "times", "sau")
+# "Kashi" is a dose: "kashi 1 a kowace rana" is "1 dose daily". It can also mean a share
+# ("kashi 50 cikin 100", 50 percent); read as a dose there, the check fails closed.
+_add("times", 1, "dose", "doses", "time", "times", "sau", "kashi")
 _add("minute", 1, "minute", "minutes", "min", "mins", "minti", "mintuna")
 _add("minute", 60, "hour", "hours", "hr", "hrs", "awa", "awanni", "sa'a", "sa'o'i")
 _add("minute", _DAY, "day", "days", "kwana", "kwanaki", "rana", "ranaku")
@@ -52,7 +54,7 @@ _add("pad", 1, "pad", "pads")
 _UNIT_FIRST = frozenset(
     """kwana kwanaki rana ranaku wata watanni shekara shekaru mako makonni awa awanni sa'a
     sa'o'i minti mintuna kwaya kwayoyi kwayar kwayan sau kofi kofuna lita fakiti leda cokali
-    digo""".split()
+    digo kashi""".split()
 )
 
 # Hausa also writes "tablet ɗaya" (one tablet). Only with a number word, so that English

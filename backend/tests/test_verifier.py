@@ -559,6 +559,11 @@ def test_a_faithful_translation_passes(retrieved: list[Chunk]) -> None:
         ("Give the dose now.", "A ba da kashi na 1 yanzu.", {"1"}),
         ("Give the first dose now.", "A ba da tablet 1 yanzu.", {"1"}),
         ("Give the 2nd dose after 8 hours.", "A ba da kashi na 3 bayan awanni 8.", {"3"}),
+        (
+            "Give 1 dose daily for 10 days.",
+            "A ba da kashi 2 a kowace rana na kwana 10.",
+            {"1", "2"},
+        ),
     ],
 )
 def test_translation_mismatches_are_found(source: str, translation: str, details: set[str]) -> None:
@@ -588,6 +593,9 @@ def test_translation_mismatches_are_found(source: str, translation: str, details
         ("Vomits everything: refer the child.", "Yana amayar da komai: a tura yaron asibiti."),
         # "First dose" is "kashi na 1": the ordinal written as a digit.
         ("Give the first dose now.", "A ba da kashi na 1 yanzu."),
+        # Found while testing agent mode: "kashi 1" was read as "1 day".
+        ("Give 1 dose daily for 10 days.", "A ba da kashi 1 a kowace rana na kwana 10."),
+        ("Give 1 dose daily for 10 days.", "A ba da kashi ɗaya kowace rana na kwanaki 10."),
         ("Give the 2nd dose after 8 hours.", "A ba da kashi na 2 bayan awanni 8."),
         ("Give the second dose after 8 hours.", "A ba da kashi na 2 bayan awanni 8."),
         (
@@ -740,6 +748,11 @@ DAY = 24 * 60
         ("wata 2 zuwa 6", {(Fraction(2), "month"), (Fraction(6), "month")}),
         ("ashirin da biyar ml", {(Fraction(25), "ml")}),
         ("sau biyu a rana", {(Fraction(2), "times")}),
+        # "Kashi" (a dose) comes before its number; "rana" (day) here is "daily", not 1 day.
+        ("kashi 1 a kowace rana", {(Fraction(1), "times")}),
+        ("kashi ɗaya a rana", {(Fraction(1), "times")}),
+        # "Kashi na 1" is an ordinal (the first dose), left to the translation check.
+        ("kashi na 1", {(Fraction(1), None)}),
         # Found in a live Hausa answer: "the second tablet after 8 hours".
         ("tablet ta biyu bayan awanni 8", {(Fraction(8 * 60), "minute")}),
         ("a ba ta tablet ɗaya na AL", {(Fraction(1), "tablet")}),
