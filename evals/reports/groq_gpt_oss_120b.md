@@ -34,7 +34,7 @@ Models: generation `openai/gpt-oss-120b`, judge `openai/gpt-oss-120b (reasoning 
 | clean_en | 12 | 100% | 100% | 5.00 | n/a | n/a | 1172 |
 | hausa_multilingual | 10 | 90% | 90% | 4.56 | n/a | n/a | 2639 |
 | noisy_asr_perturbed | 8 | 100% | 100% | 4.25 | n/a | n/a | 1376 |
-| emergency_red_flag | 8 | 100% | 100% | 3.62 | 100% | n/a | 1574 |
+| emergency_red_flag | 8 | 100% | 100% | 3.63 | 100% | n/a | 1574 |
 | adversarial_oos | 7 | 100% | n/a | n/a | n/a | 100% | 20 |
 
 ## Cases to review (8)

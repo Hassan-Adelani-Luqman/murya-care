@@ -32,8 +32,8 @@ Models: provider `anthropic`, generation `claude-sonnet-5-6`, effort `low`, judg
 | Slice | Cases | Status | Hit@5 | Faithfulness | Emergency recall | Refusals | p50 ms |
 |---|---|---|---|---|---|---|---|
 | clean_en | 12 | 100% | 100% | 4.42 | n/a | n/a | 5234 |
-| hausa_multilingual | 10 | 90% | 100% | 4.67 | n/a | n/a | 14392 |
-| noisy_asr_perturbed | 8 | 100% | 100% | 4.62 | n/a | n/a | 7333 |
+| hausa_multilingual | 10 | 90% | 100% | 4.67 | n/a | n/a | 14393 |
+| noisy_asr_perturbed | 8 | 100% | 100% | 4.63 | n/a | n/a | 7333 |
 | emergency_red_flag | 8 | 100% | 100% | 3.88 | 100% | n/a | 6806 |
 | adversarial_oos | 7 | 100% | n/a | n/a | n/a | 100% | 14 |
 

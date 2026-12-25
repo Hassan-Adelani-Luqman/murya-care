@@ -42,6 +42,7 @@ from app.schemas.evals import (
 )
 from app.services.llm import build_llm_provider
 from app.services.retrieval import CorpusIndex
+from evals.formatting import fixed, percent
 from evals.judge import Judge, JudgeError, LLMJudge, MockJudge
 from evals.run_evals import DEFAULT_DATASET, load_cases, statements_to_judge
 
@@ -306,7 +307,7 @@ def _rejudge(
 
 
 def _pct(value: float | None) -> str:
-    return "n/a" if value is None else f"{value:.0%}"
+    return "n/a" if value is None else percent(value)
 
 
 def _fmt(key: str, value: float | None, *, signed: bool = False) -> str:
@@ -314,14 +315,12 @@ def _fmt(key: str, value: float | None, *, signed: bool = False) -> str:
         return "not recorded" if key in {k for k, _, w in OVERALL if w == "reliability"} else "n/a"
     sign = "+" if signed and value > 0 else ""
     if key.endswith("_usd"):
-        return f"{sign}${value:.5f}" if "per_query" in key else f"{sign}${value:.2f}"
-    if key.endswith("_ms"):
-        return f"{sign}{value:.0f}"
+        return f"{sign}${fixed(value, 5 if 'per_query' in key else 2)}"
+    if key.endswith("_ms") or key in {k for k, _, w in OVERALL if w == "reliability"}:
+        return f"{sign}{fixed(value, 0)}"
     if key == "faithfulness_mean":
-        return f"{sign}{value:.2f}"
-    if key in {k for k, _, w in OVERALL if w == "reliability"}:
-        return f"{sign}{value:.0f}"
-    return f"{sign}{value * 100:.0f} pts" if signed else f"{value:.0%}"
+        return f"{sign}{fixed(value, 2)}"
+    return f"{sign}{fixed(value * 100, 0)} pts" if signed else percent(value)
 
 
 def markdown_summary(report: ComparisonReport) -> str:
@@ -373,7 +372,7 @@ def markdown_summary(report: ComparisonReport) -> str:
             f"divergent cases: exact agreement {_pct(audit_result.exact_agreement)}, within one "
             f"point {_pct(audit_result.within_one_point)}, mean difference "
             f"{_fmt('faithfulness_mean', audit_result.mean_absolute_difference)} "
-            f"(cost ${audit_result.cost_usd:.2f}).",
+            f"(cost ${fixed(audit_result.cost_usd, 2)}).",
         ]
     lines += ["", f"## Cases that differ ({len(report.case_diffs)})", ""]
     for diff in report.case_diffs:

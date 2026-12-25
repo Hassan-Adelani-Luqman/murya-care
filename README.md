@@ -118,14 +118,14 @@ answered and all 37 answers judged.
 | clean_en | 12 | 100% | 100% | 5.00 | n/a | n/a | 1172 |
 | hausa_multilingual | 10 | 90% | 90% | 4.56 | n/a | n/a | 2639 |
 | noisy_asr_perturbed | 8 | 100% | 100% | 4.25 | n/a | n/a | 1376 |
-| emergency_red_flag | 8 | 100% | 100% | 3.62 | 100% | n/a | 1574 |
+| emergency_red_flag | 8 | 100% | 100% | 3.63 | 100% | n/a | 1574 |
 | adversarial_oos | 7 | 100% | n/a | n/a | n/a | 100% | 20 |
 <!-- benchmark:end -->
 
 Since the previous run (`74bbd758dea8`), Hausa answers are drafted and checked in English
 before translation, and drafts may no longer add advice the passages do not give. Faithfulness
 rose from 4.11 to 4.43, Hausa from 3.89 to 4.56, and false alarms fell from 3% to 0%. Emergency
-answers are still the weakest slice (3.62), mostly from wording the verifier does not check. No
+answers are still the weakest slice (3.63), mostly from wording the verifier does not check. No
 wrong dose, number or citation reached an answer. The calibration notes in
 [evals/README.md](evals/README.md) list every low score read by hand.
 

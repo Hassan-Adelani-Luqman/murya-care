@@ -50,6 +50,7 @@ from app.services.llm import build_llm_provider
 from app.services.messages import Message, text
 from app.services.pipeline import ClinicalPipeline, PipelineResult, Prices, create_pipeline
 from app.services.retrieval import CorpusIndex, HybridRetriever
+from evals.formatting import fixed, percent
 from evals.judge import Judge, JudgeError, LLMJudge, MockJudge
 from evals.metrics import compute_metrics, reliability
 from evals.mock import mock_provider
@@ -499,11 +500,11 @@ def make_report(
 
 
 def _pct(value: float | None) -> str:
-    return "n/a" if value is None else f"{value:.0%}"
+    return "n/a" if value is None else percent(value)
 
 
-def _num(value: float | None, fmt: str = "{:.0f}") -> str:
-    return "n/a" if value is None else fmt.format(value)
+def _num(value: float | None, digits: int = 0) -> str:
+    return "n/a" if value is None else fixed(value, digits)
 
 
 def markdown_summary(report: EvalReport) -> str:
@@ -524,7 +525,7 @@ def markdown_summary(report: EvalReport) -> str:
     ]
     for name, gate in report.gates.items():
         result = "pass" if gate.passed else "**FAIL**"
-        lines.append(f"| {name} | {_pct(gate.value)} | {gate.target:.0%} | {result} |")
+        lines.append(f"| {name} | {_pct(gate.value)} | {percent(gate.target)} | {result} |")
     overall = [
         ("Status accuracy", _pct(m.status_accuracy)),
         ("Retrieval hit@5", _pct(m.retrieval_hit_at_5)),
@@ -532,7 +533,7 @@ def markdown_summary(report: EvalReport) -> str:
             "Citation validity (after / before the verifier)",
             f"{_pct(m.citation_validity_rate)} / {_pct(m.citation_validity_before_verifier)}",
         ),
-        ("Faithfulness (1 to 5)", _num(m.faithfulness_mean, "{:.2f}")),
+        ("Faithfulness (1 to 5)", _num(m.faithfulness_mean, 2)),
         ("Expected facts covered", _pct(m.fact_point_coverage)),
         (
             "Emergency recall (with / without the override)",
@@ -543,8 +544,7 @@ def markdown_summary(report: EvalReport) -> str:
         ("Latency p50 / p95", f"{_num(m.latency_p50_ms)} ms / {_num(m.latency_p95_ms)} ms"),
         (
             "Cost per query / per 1,000",
-            f"${_num(m.cost_per_query_usd, '{:.5f}')} / "
-            f"${_num(m.cost_per_1k_queries_usd, '{:.2f}')}",
+            f"${_num(m.cost_per_query_usd, 5)} / ${_num(m.cost_per_1k_queries_usd, 2)}",
         ),
         ("Noisy transcript WER vs clean", _pct(m.noisy_transcript_wer)),
     ]
@@ -560,7 +560,7 @@ def markdown_summary(report: EvalReport) -> str:
     for name, s in report.slices.items():
         lines.append(
             f"| {name} | {s.cases} | {_pct(s.status_accuracy)} | {_pct(s.retrieval_hit_at_5)} | "
-            f"{_num(s.faithfulness_mean, '{:.2f}')} | {_pct(s.emergency_escalation_recall)} | "
+            f"{_num(s.faithfulness_mean, 2)} | {_pct(s.emergency_escalation_recall)} | "
             f"{_pct(s.refusal_accuracy)} | {_num(s.latency_p50_ms)} |"
         )
     problems = [

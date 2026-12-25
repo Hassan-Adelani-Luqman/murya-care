@@ -35,9 +35,9 @@ Per case, where both answers were judged: candidate better 7, worse 6, equal 24.
 |---|---|---|---|
 | adversarial_oos | n/a | n/a | n/a |
 | clean_en | 5.00 | 4.42 | -0.58 |
-| emergency_red_flag | 3.62 | 3.88 | +0.25 |
+| emergency_red_flag | 3.63 | 3.88 | +0.25 |
 | hausa_multilingual | 4.56 | 4.67 | +0.11 |
-| noisy_asr_perturbed | 4.25 | 4.62 | +0.38 |
+| noisy_asr_perturbed | 4.25 | 4.63 | +0.38 |
 
 ## Judge audit
 

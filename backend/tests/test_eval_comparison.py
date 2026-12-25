@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from evals import compare_evals, run_evals
 from evals.compare_evals import audit, compare, markdown_summary
+from evals.formatting import fixed, percent
 from evals.judge import JudgeError, JudgeVerdict
 
 from app.config import REPO_ROOT
@@ -257,3 +258,41 @@ def test_unreadable_reports_are_bad_input(tmp_path: Path) -> None:
     broken.write_text("{", encoding="utf-8")
     args = ["--baseline", str(broken), "--candidate", str(broken)]
     assert compare_evals.main(args) == compare_evals.EXIT_BAD_INPUT
+
+
+# --- Rounding, shared with the dashboard ---
+
+
+@pytest.mark.parametrize(
+    ("value", "digits", "expected"),
+    [
+        (3.625, 2, "3.63"),  # an exact tie: Python's format() would print 3.62
+        (4.405405405405405, 2, "4.41"),
+        (-0.027027027027027195, 2, "-0.03"),
+        (0.0010605111111111109, 5, "0.00106"),
+        (1328.5, 0, "1329"),
+        (12.5, 0, "13"),
+        (1.0, 2, "1.00"),
+    ],
+)
+def test_fixed_rounds_like_javascript_to_fixed(value: float, digits: int, expected: str) -> None:
+    assert fixed(value, digits) == expected
+
+
+def test_percent_rounds_like_the_dashboard() -> None:
+    assert percent(0.125) == "13%"
+    assert percent(0.9777777777777777) == "98%"
+    assert percent(1.0) == "100%"
+    assert percent(0.0) == "0%"
+
+
+def test_both_reports_round_a_tie_up(runs: tuple[Path, Path]) -> None:
+    baseline, candidate = load(runs[0]), load(runs[1])
+    slices = dict(baseline.slices)
+    name = next(iter(slices))
+    slices[name] = slices[name].model_copy(update={"faithfulness_mean": 3.625})
+    metrics = baseline.metrics.model_copy(update={"faithfulness_mean": 3.625})
+    baseline = baseline.model_copy(update={"slices": slices, "metrics": metrics})
+
+    assert "| Faithfulness (1 to 5) | 3.63 |" in run_evals.markdown_summary(baseline)
+    assert f"| {name} | 3.63 |" in markdown_summary(compare(baseline, candidate))
