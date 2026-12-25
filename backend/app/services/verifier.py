@@ -491,12 +491,32 @@ def check_draft(draft: GuidanceDraft, retrieved: Sequence[Chunk], *, question: s
 # --- Translation ---
 
 
+# Hausa writes an ordinal as "na" and a digit, "kashi na 1" (dose number 1), where English
+# writes "first dose" or "1st dose", which are not read as numbers. Only these ordinals, and
+# only after "na", count as the same number.
+_ORDINAL_WORDS = {"first": 1, "second": 2, "third": 3}
+_ENGLISH_ORDINAL = re.compile(r"\b(?:(first|second|third)|([1-3])(?:st|nd|rd))\b", re.IGNORECASE)
+_HAUSA_ORDINAL = re.compile(r"\bna\s+(\d+)\b", re.IGNORECASE)
+
+
+def _shared_ordinals(source: str, translation: str) -> set[Fraction]:
+    english = {
+        Fraction(_ORDINAL_WORDS[word.lower()] if word else int(digit))
+        for word, digit in _ENGLISH_ORDINAL.findall(source)
+    }
+    hausa = {Fraction(int(n)) for n in _HAUSA_ORDINAL.findall(translation)}
+    return english & hausa
+
+
 def check_translation(source: str, translation: str) -> list[VerificationEvent]:
     """Differences in numbers, medicines and glossary terms between a statement and its
     translation. A number or term may be neither added nor dropped."""
     events = []
     original, translated = extract_quantities(source), extract_quantities(translation)
+    ordinals = _shared_ordinals(source, translation)
     for quantity in translated:
+        if quantity.unit is None and quantity.raw in ordinals:
+            continue
         if not is_supported(quantity, original):
             events.append(VerificationEvent(EventKind.TRANSLATION_MISMATCH, f"{quantity.raw}"))
     for quantity in original:

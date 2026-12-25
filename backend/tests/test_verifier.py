@@ -554,8 +554,11 @@ def test_a_faithful_translation_passes(retrieved: list[Chunk]) -> None:
         ("Watch for convulsions.", "A lura da tari.", {"convulsions", "cough"}),
         # Still caught: an added sign, in either form of the verb.
         ("Refer the child.", "A tura yaron idan yana amayar da komai.", {"vomiting"}),
-        # A known false alarm, kept because it fails safe: "first dose" written as "na 1".
-        ("Give the first dose now.", "A ba da kashi na 1 yanzu.", {"1"}),
+        # An ordinal must match its English word, and needs one to be there at all.
+        ("Give the first dose now.", "A ba da kashi na 2 yanzu.", {"2"}),
+        ("Give the dose now.", "A ba da kashi na 1 yanzu.", {"1"}),
+        ("Give the first dose now.", "A ba da tablet 1 yanzu.", {"1"}),
+        ("Give the 2nd dose after 8 hours.", "A ba da kashi na 3 bayan awanni 8.", {"3"}),
     ],
 )
 def test_translation_mismatches_are_found(source: str, translation: str, details: set[str]) -> None:
@@ -583,6 +586,10 @@ def test_translation_mismatches_are_found(source: str, translation: str, details
         ("Fever with fast breathing.", "Zazzabi da saurin numfashi."),
         # Correct Claude translations that the first glossary removed (benchmark, 2026-12-24).
         ("Vomits everything: refer the child.", "Yana amayar da komai: a tura yaron asibiti."),
+        # "First dose" is "kashi na 1": the ordinal written as a digit.
+        ("Give the first dose now.", "A ba da kashi na 1 yanzu."),
+        ("Give the 2nd dose after 8 hours.", "A ba da kashi na 2 bayan awanni 8."),
+        ("Give the second dose after 8 hours.", "A ba da kashi na 2 bayan awanni 8."),
         (
             "Give at least 1/2 cup after each loose stool.",
             "A ba da aƙalla kofi 1/2 bayan kowane bayan gida mai ruwa.",
