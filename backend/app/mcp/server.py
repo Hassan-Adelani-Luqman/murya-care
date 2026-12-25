@@ -56,11 +56,13 @@ PROMPT_NAME: Final = "chw-clinical-triage"
 
 INSTRUCTIONS: Final = """\
 MuryaCare: verified WHO community health worker guidance (demo only, not for patient care).
-Follow the chw-clinical-triage prompt: screen danger signs first, check measurements with
-check_clinical_thresholds, search once per condition, and verify every drafted answer with
-verify_clinical_draft before showing it. Never add a dose, medicine or sign the passages do not
-state. If verification removes the core steps or nothing matches, refuse and refer the health
-worker to the printed manual or a supervising clinician."""
+1. Call screen_danger_signs on the question first, every time, even if it looks out of scope.
+2. Check any age with a breathing rate, MUAC or temperature with check_clinical_thresholds.
+3. Search once per condition with search_who_guidelines.
+4. Verify every drafted answer with verify_clinical_draft (passing the urgent_findings from step
+   2) and show only the guidance it returns. Add no clinical advice of your own.
+5. If verification removes the core steps or nothing matches, refuse plainly and refer the
+   health worker to the printed manual or a supervising clinician, with no other advice."""
 
 PROTOCOL: Final = """\
 You are helping a community health worker with a fictional or training scenario, using the
