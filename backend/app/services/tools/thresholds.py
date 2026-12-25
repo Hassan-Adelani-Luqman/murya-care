@@ -7,7 +7,7 @@ corpus can never be checked against cutoffs it does not contain.
 
 Ages follow the manuals' wording: "2 months up to 12 months" includes 2 months and excludes
 12 months. Where the guidelines say nothing (a fever cutoff for older children, fast breathing
-for infants aged 7 days up to 2 months, a MUAC band other than red), the result says so
+for infants aged 7 days up to 2 months, a mm range for any MUAC band but red), the result says so
 rather than guessing.
 """
 
@@ -220,7 +220,9 @@ class ThresholdChecker:
             rule=Rule.MUAC_RED,
             cutoff="less than 115 mm (red)",
             note=" ".join(
-                part for part in (note, "The loaded guidelines define only the red band.") if part
+                part
+                for part in (note, "The loaded guidelines give a cutoff in mm only for red.")
+                if part
             ),
         )
 

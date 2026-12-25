@@ -44,7 +44,8 @@ It applies only cutoffs the excerpts state, each tied to the passage that states
 | Temperature | Young infant, up to 2 months | 38°C or above, or less than 35.5°C | Yes |
 
 It returns `not_defined_in_loaded_guidelines` for anything else, including fast breathing at 7
-days up to 2 months, any fever cutoff for older children, and MUAC bands other than red. Say
+days up to 2 months, any fever cutoff for older children, and a millimetre range for any MUAC
+band other than red (the CHW manual mentions yellow, but gives no range for it). Say
 that the guidelines loaded here do not define it; never supply a cutoff yourself.
 
 ## Hausa

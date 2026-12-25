@@ -142,7 +142,7 @@ def test_muac_has_only_the_red_band(
     else:
         # No yellow or green band: the corpus does not define one.
         assert "moderate" not in finding.model_dump_json().lower()
-        assert finding.note is not None and "only the red band" in finding.note
+        assert finding.note is not None and "only for red" in finding.note
 
 
 @pytest.mark.parametrize("age", [{"age_months": 5.9}, {"age_months": 60}, {"age_days": 30}])
