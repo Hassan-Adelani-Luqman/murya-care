@@ -178,6 +178,39 @@ describe("AgentEvalComparison", () => {
   });
 });
 
+describe("judge audit", () => {
+  test("an audited report shows the agreement and each audit score", async () => {
+    const report = makeAgentComparison({
+      judge_audit: {
+        judge_model: "claude-opus-5-6",
+        judge_effort: "medium",
+        answers_rejudged: 6,
+        exact_agreement: 0.5,
+        within_one_point: 1,
+        mean_absolute_difference: 0.5,
+        cost_usd: 0.31,
+      },
+    });
+    report.cases[0] = {
+      ...report.cases[0],
+      agent: { ...report.cases[0].agent, faithfulness: 4, audit_faithfulness: 5 },
+    };
+    renderTab(report);
+    const audit = screen.getByRole("region", { name: "Judge audit" });
+    expect(audit).toHaveTextContent("claude-opus-5-6 (effort medium) re-judged 6 answers");
+    expect(within(audit).getByText("Same score").nextElementSibling).toHaveTextContent("50%");
+    expect(within(audit).getByText("Audit cost").nextElementSibling).toHaveTextContent("$0.31");
+    await userEvent.click(screen.getByText("agent_001"));
+    const row = within(screen.getByText("agent_001").closest("li") as HTMLElement);
+    expect(row.getByRole("region", { name: "Agent answer" })).toHaveTextContent("4 / 5 (audit 5 / 5)");
+  });
+
+  test("no audit section without an audit", () => {
+    renderTab();
+    expect(screen.queryByRole("region", { name: "Judge audit" })).not.toBeInTheDocument();
+  });
+});
+
 describe("comparison helpers", () => {
   test("deltas read as points, money and time", () => {
     expect(formatAgentDelta("fact_point_coverage", 0.35)).toBe("+35 pts");

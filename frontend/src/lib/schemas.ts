@@ -449,6 +449,7 @@ export const modeOutcomeSchema = z.object({
   self_correction_succeeded: z.boolean(),
   cache_read_ratio: z.number().nullable(),
   forbidden_violations: z.array(z.string()),
+  audit_faithfulness: z.number().int().min(1).max(5).nullable().optional(),
 });
 export type ModeOutcome = z.infer<typeof modeOutcomeSchema>;
 
@@ -516,5 +517,6 @@ export const modeComparisonReportSchema = z.object({
   passed: z.boolean(),
   complete: z.boolean(),
   cases: z.array(agentCaseResultSchema),
+  judge_audit: judgeAuditSchema.nullable().optional(),
 });
 export type ModeComparisonReport = z.infer<typeof modeComparisonReportSchema>;

@@ -514,6 +514,13 @@ def _cell(value: float | None, kind: str, *, signed: bool = False) -> str:
     return f"{sign}{fixed(value, 1 if kind == 'num1' else 2)}"
 
 
+def _score(outcome: ModeOutcome) -> str:
+    if outcome.faithfulness is None:
+        return "-"
+    audited = outcome.audit_faithfulness
+    return f"{outcome.faithfulness}" + (f" (audit {audited})" if audited else "")
+
+
 def markdown_summary(report: ModeComparisonReport) -> str:
     t = report.trajectory
     lines = [
@@ -574,6 +581,21 @@ def markdown_summary(report: ModeComparisonReport) -> str:
         f"| Prompt cache read ratio | {_pct(t.prompt_cache_read_ratio)} |",
         "| Endings | " + ", ".join(f"{k} {v}" for k, v in t.terminations.items()) + " |",
         "",
+    ]
+    audit = report.judge_audit
+    if audit is not None:
+        lines += [
+            "## Judge audit",
+            "",
+            f"{audit.judge_model}"
+            + (f" (effort {audit.judge_effort})" if audit.judge_effort else "")
+            + f" re-judged {audit.answers_rejudged} answers from the cases where the modes "
+            f"differ. Same score: {_pct(audit.exact_agreement)}; within one point: "
+            f"{_pct(audit.within_one_point)}; mean difference: "
+            f"{_num(audit.mean_absolute_difference, 2)}; cost ${fixed(audit.cost_usd, 2)}.",
+            "",
+        ]
+    lines += [
         "## By slice",
         "",
         "| Slice | Cases | Status (P / A) | Facts (P / A) | Emergency recall (P / A) | "
@@ -600,8 +622,9 @@ def markdown_summary(report: ModeComparisonReport) -> str:
                 notes.append(f"{side.mode} escalation {side.escalation_required}")
             if side.forbidden_violations:
                 notes.append(f"{side.mode}: {', '.join(side.forbidden_violations)}")
+        scores = f"faithfulness P {_score(p)} / A {_score(a)}"
         lines.append(
-            f"- **{r.id}** ({r.slice}): agent {a.steps} steps [{tools}], "
+            f"- **{r.id}** ({r.slice}): {scores}; agent {a.steps} steps [{tools}], "
             f"ended {a.termination_reason or 'n/a'}" + (f". {'; '.join(notes)}" if notes else "")
         )
     return "\n".join(lines) + "\n"

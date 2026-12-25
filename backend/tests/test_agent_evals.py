@@ -447,3 +447,116 @@ def test_report_timestamps_are_utc(tmp_path: Path, index_dir: Path) -> None:
     report = ModeComparisonReport.model_validate_json(output.read_text(encoding="utf-8"))
     assert report.created_at.tzinfo is not None
     assert report.created_at <= datetime.now(UTC)
+
+
+# --- The judge audit ---
+
+
+class ScriptedJudge:
+    """Always gives the same score, and charges a fixed price per call."""
+
+    def __init__(self, score: int, price: float = 0.01) -> None:
+        self.score = score
+        self.price = price
+        self.calls = 0
+        self.spent_usd = 0.0
+
+    @property
+    def name(self) -> str:
+        return "scripted-judge"
+
+    def judge(self, question: str, statements: Any, sources: Any, fact_points: Any) -> Any:
+        from evals.judge import JudgeVerdict
+
+        self.calls += 1
+        self.spent_usd += self.price
+        return JudgeVerdict(
+            faithfulness=self.score,  # type: ignore[arg-type]
+            unsupported_claims=[],
+            fact_points_covered=[True for _ in fact_points],
+            reason="scripted",
+        )
+
+
+def test_modes_differ_follows_the_tab_rule() -> None:
+    from evals.agent_metrics import modes_differ
+
+    from app.schemas.evals import AgentCaseResult
+
+    base = outcome(mode="pipeline", fact_points_covered=[True, False], faithfulness=5)
+    same = AgentCaseResult(
+        id="agent_001",
+        slice="multi_condition",
+        language="en",
+        query="q",
+        pipeline=base,
+        agent=base.model_copy(update={"mode": "agent"}),
+    )
+    assert not modes_differ(same)
+    more_facts = same.model_copy(
+        update={"agent": same.agent.model_copy(update={"fact_points_covered": [True, True]})}
+    )
+    assert modes_differ(more_facts)
+
+
+def audited_report(tmp_path: Path, index_dir: Path) -> ModeComparisonReport:
+    code, output = run_mock(tmp_path, index_dir)
+    assert code == run_agent_evals.EXIT_OK
+    report = ModeComparisonReport.model_validate_json(output.read_text(encoding="utf-8"))
+    # Make two answered cases diverge on faithfulness, as a real run would.
+    changed = []
+    for result in report.cases:
+        if result.id in {"agent_001", "agent_002"}:
+            result = result.model_copy(
+                update={"agent": result.agent.model_copy(update={"faithfulness": 3})}
+            )
+        changed.append(result)
+    return report.model_copy(update={"cases": changed})
+
+
+def test_the_audit_rescores_only_divergent_answered_cases(
+    tmp_path: Path, index_dir: Path, corpus: dict[str, Chunk]
+) -> None:
+    from evals.agent_metrics import modes_differ
+    from evals.audit_agent_evals import audit
+
+    report = audited_report(tmp_path, index_dir)
+    cases = {case.id: case for case in load_agent_cases(DATASET)}
+    texts = {chunk_id: chunk.text for chunk_id, chunk in corpus.items()}
+    judge = ScriptedJudge(score=5)
+    result = audit(
+        report, judge, cases, texts, judge_effort="medium", spent=lambda: judge.spent_usd
+    )
+
+    divergent = [r for r in report.cases if modes_differ(r)]
+    scored = [
+        side
+        for r in divergent
+        for side in (r.pipeline, r.agent)
+        if side.faithfulness is not None and side.status == "ANSWERED"
+    ]
+    assert result.judge_audit is not None
+    assert result.judge_audit.answers_rejudged == len(scored) == judge.calls
+    assert result.judge_audit.judge_effort == "medium"
+    assert result.judge_audit.cost_usd == pytest.approx(judge.spent_usd)
+    # agent_001 and agent_002: main judge 5 for the pipeline, 3 for the agent; audit 5 for both.
+    first = next(r for r in result.cases if r.id == "agent_001")
+    assert (first.pipeline.audit_faithfulness, first.agent.audit_faithfulness) == (5, 5)
+    untouched = [r for r in result.cases if not modes_differ(r)]
+    assert all(r.agent.audit_faithfulness is None for r in untouched)
+    summary = run_agent_evals.markdown_summary(result)
+    assert "## Judge audit" in summary and "(audit 5)" in summary
+
+
+def test_the_audit_stops_at_its_budget(
+    tmp_path: Path, index_dir: Path, corpus: dict[str, Chunk]
+) -> None:
+    from evals.audit_agent_evals import audit
+
+    report = audited_report(tmp_path, index_dir)
+    cases = {case.id: case for case in load_agent_cases(DATASET)}
+    texts = {chunk_id: chunk.text for chunk_id, chunk in corpus.items()}
+    judge = ScriptedJudge(score=4, price=0.10)
+    result = audit(report, judge, cases, texts, spent=lambda: judge.spent_usd, budget_usd=0.15)
+    assert judge.calls == 2  # the second call crossed the budget; no third
+    assert result.judge_audit is not None and result.judge_audit.answers_rejudged == 2

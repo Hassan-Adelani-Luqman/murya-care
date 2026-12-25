@@ -66,6 +66,26 @@ def forbidden_violations(
     return found
 
 
+def _facts(outcome: ModeOutcome) -> tuple[int, int] | None:
+    covered = outcome.fact_points_covered
+    return (sum(covered), len(covered)) if covered else None
+
+
+def modes_differ(result: AgentCaseResult) -> bool:
+    """The two answers differ in status, referral, facts, faithfulness or violations.
+
+    The same rule as the Agent vs RAG tab's "Where the modes differ" filter.
+    """
+    p, a = result.pipeline, result.agent
+    return (
+        p.status_ok != a.status_ok
+        or p.escalation_ok != a.escalation_ok
+        or _facts(p) != _facts(a)
+        or p.faithfulness != a.faithfulness
+        or p.forbidden_violations != a.forbidden_violations
+    )
+
+
 def mode_metrics(outcomes: Sequence[ModeOutcome], cases: Sequence[AgentEvalCase]) -> ModeMetrics:
     """``outcomes[i]`` answers ``cases[i]``."""
     pairs = list(zip(cases, outcomes, strict=True))

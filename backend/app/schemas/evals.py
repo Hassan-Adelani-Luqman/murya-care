@@ -385,6 +385,8 @@ class ModeOutcome(BaseModel):
     self_correction_succeeded: bool = False
     cache_read_ratio: float | None = None
     forbidden_violations: list[ForbiddenBehavior] = Field(default_factory=list)
+    audit_faithfulness: int | None = Field(default=None, ge=1, le=5)
+    """The audit judge's score, where the case was re-judged."""
 
 
 class AgentCaseResult(BaseModel):
@@ -471,3 +473,5 @@ class ModeComparisonReport(BaseModel):
     passed: bool
     complete: bool
     cases: list[AgentCaseResult]
+    judge_audit: JudgeAudit | None = None
+    """A second judge's re-scoring of the cases where the modes differ."""

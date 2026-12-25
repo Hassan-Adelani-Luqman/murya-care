@@ -134,6 +134,8 @@ export function AgentEvalComparison({ loaded }: { loaded: LoadedAgentComparison 
 
       <Trajectory report={report} />
 
+      {report.judge_audit && <Audit report={report} />}
+
       <section
         aria-labelledby="agent-slices-heading"
         className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 sm:p-6"
@@ -437,6 +439,42 @@ export function SliceChart({ report }: { report: ModeComparisonReport }) {
   );
 }
 
+function faithfulnessText(outcome: ModeOutcome): string {
+  if (!outcome.faithfulness) return "not judged";
+  const audit = outcome.audit_faithfulness ? ` (audit ${outcome.audit_faithfulness} / 5)` : "";
+  return `${outcome.faithfulness} / 5${audit}`;
+}
+
+function Audit({ report }: { report: ModeComparisonReport }) {
+  const audit = report.judge_audit;
+  if (!audit) return null;
+  return (
+    <section
+      aria-labelledby="agent-audit-heading"
+      className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-4 text-sm"
+    >
+      <h2 id="agent-audit-heading" className="text-xl font-bold">
+        Judge audit
+      </h2>
+      <p>
+        {audit.judge_model}
+        {audit.judge_effort ? ` (effort ${audit.judge_effort})` : ""} re-judged{" "}
+        {audit.answers_rejudged} answers from the cases where the modes differ, to check the main
+        judge.
+      </p>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+        <Stat label="Same score" value={formatPercent(audit.exact_agreement)} />
+        <Stat label="Within one point" value={formatPercent(audit.within_one_point)} />
+        <Stat
+          label="Mean difference"
+          value={audit.mean_absolute_difference === null ? "n/a" : audit.mean_absolute_difference.toFixed(2)}
+        />
+        <Stat label="Audit cost" value={`$${audit.cost_usd.toFixed(2)}`} />
+      </dl>
+    </section>
+  );
+}
+
 function factsText(outcome: ModeOutcome): string {
   const covered = outcome.fact_points_covered;
   if (!covered || covered.length === 0) return "not judged";
@@ -540,7 +578,7 @@ function Side({
         <Stat label="Status" value={STATUS_LABELS[outcome.status]} />
         <Stat label="Triage" value={TRIAGE_LABELS[outcome.triage_level]} />
         <Stat label="Expected facts" value={factsText(outcome)} />
-        <Stat label="Faithfulness" value={outcome.faithfulness ? `${outcome.faithfulness} / 5` : "not judged"} />
+        <Stat label="Faithfulness" value={faithfulnessText(outcome)} />
         <Stat label="Latency" value={formatMs(outcome.total_ms)} />
         {agent && <Stat label="Steps" value={String(outcome.steps)} />}
       </dl>
