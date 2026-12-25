@@ -6,6 +6,11 @@ in English and checked by ``verifier.check_draft``; for Hausa, only the statemen
 are translated, and ``verifier.localize`` checks the translation. Every answer then goes
 through ``verifier.assemble``, and every early exit through ``verifier.build_refusal``, so the
 safety overrides always apply.
+
+In agent mode (``mode="agent"``), a bounded tool-using agent replaces the fixed
+retrieve-then-draft step. Everything around it stays the same: the safety checks before it,
+the Hausa translation and checks after it, and ``assemble`` with every override. Urgent
+measurements the agent's threshold tool finds count as danger signs.
 """
 
 import re
@@ -18,6 +23,7 @@ from openai import OpenAI
 from pydantic import BaseModel, ConfigDict
 
 from app.config import PROCESSED_DIR, ASRProviderName, Settings
+from app.schemas.agent import AgentTrace, AnswerMode
 from app.schemas.clinical import (
     ClinicalGuidancePayload,
     GuidanceDraft,
@@ -27,6 +33,7 @@ from app.schemas.clinical import (
 )
 from app.schemas.corpus import Chunk, RetrievalResult
 from app.schemas.telemetry import ModelCall
+from app.services.agent import AgentConfig, ClinicalAgent
 from app.services.asr.base import ASRError, ASRProvider, ASRUnavailableError, TranscriptionResult
 from app.services.asr.mms_kenlm import MMSKenLMProvider
 from app.services.asr.mock_asr import MockASRProvider
@@ -40,11 +47,18 @@ from app.services.generator import (
     detect_language,
     response_language,
 )
-from app.services.llm import LLMProvider, build_llm_provider
+from app.services.llm import (
+    LLMProvider,
+    ToolCallingProvider,
+    build_llm_provider,
+    build_tool_provider,
+)
 from app.services.messages import Message, text
 from app.services.retrieval import CorpusIndex, HybridRetriever
 from app.services.safety import detect_prompt_injection, detect_red_flags, scrub_pii
+from app.services.tools import ClinicalToolRegistry
 from app.services.verifier import (
+    CheckedDraft,
     VerificationResult,
     assemble,
     build_language_refusal,
@@ -61,6 +75,10 @@ MIN_BILLED_AUDIO_SECONDS = 10.0
 
 class InvalidQuestionError(ValueError):
     """The question is empty or too long. The message is safe to show to the user."""
+
+
+class AgentModeDisabledError(RuntimeError):
+    """Agent mode was requested but is not enabled on this server."""
 
 
 class Retriever(Protocol):
@@ -140,6 +158,8 @@ class PipelineResult:
     cost: CostEstimate
     model_calls: list[ModelCall] = field(default_factory=list)
     """Every model call the answer made, failed ones included, in order."""
+    mode: AnswerMode = "pipeline"
+    agent_trace: AgentTrace | None = None
 
 
 class _Stopwatch:
@@ -166,6 +186,7 @@ class ClinicalPipeline:
         asr_providers: Mapping[ASRProviderName, ASRProvider],
         default_asr: ASRProviderName,
         prices: Prices,
+        agent: ClinicalAgent | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         if default_asr not in asr_providers:
@@ -175,16 +196,31 @@ class ClinicalPipeline:
         self._asr = dict(asr_providers)
         self._default_asr = default_asr
         self._prices = prices
+        self._agent = agent
         self._clock = clock
+
+    @property
+    def agent_enabled(self) -> bool:
+        return self._agent is not None
+
+    def _check_mode(self, mode: AnswerMode) -> None:
+        if mode == "agent" and self._agent is None:
+            raise AgentModeDisabledError("Agent mode is not enabled on this server.")
 
     def asr_status(self) -> dict[ASRProviderName, bool]:
         """Which speech recognisers are ready, for the health check."""
         return {name: provider.is_available() for name, provider in self._asr.items()}
 
     def answer_text(
-        self, question: str, language_hint: ResponseLanguage | None = None
+        self,
+        question: str,
+        language_hint: ResponseLanguage | None = None,
+        mode: AnswerMode = "pipeline",
     ) -> PipelineResult:
-        return self._answer(question, language_hint, _Stopwatch(self._clock), None, None, None)
+        self._check_mode(mode)
+        return self._answer(
+            question, language_hint, _Stopwatch(self._clock), None, None, None, mode
+        )
 
     def answer_voice(
         self,
@@ -193,14 +229,18 @@ class ClinicalPipeline:
         filename: str,
         language_hint: ResponseLanguage | None = None,
         asr_provider: ASRProviderName | None = None,
+        mode: AnswerMode = "pipeline",
     ) -> PipelineResult:
         """Transcribe in memory, then answer. Raises ``ASRError`` if nothing usable was heard."""
+        self._check_mode(mode)
         watch = _Stopwatch(self._clock)
         transcription, notice = self._transcribe(audio, filename, language_hint, asr_provider)
         asr_ms = watch.lap()
         if not transcription.text:
             raise ASRError(transcription.confidence_warning or "No speech was recognised.")
-        return self._answer(transcription.text, language_hint, watch, transcription, notice, asr_ms)
+        return self._answer(
+            transcription.text, language_hint, watch, transcription, notice, asr_ms, mode
+        )
 
     def _transcribe(
         self,
@@ -238,6 +278,7 @@ class ClinicalPipeline:
         transcription: TranscriptionResult | None,
         asr_notice: str | None,
         asr_ms: int | None,
+        mode: AnswerMode = "pipeline",
     ) -> PipelineResult:
         question = question.strip()
         if not question:
@@ -264,6 +305,7 @@ class ClinicalPipeline:
                 calls.append(completion.call)
 
         search_query: str | None = None
+        agent_trace: AgentTrace | None = None
         retrieval: RetrievalResult | None = None
         verification: VerificationResult | None = None
         generation_error: str | None = None
@@ -283,21 +325,48 @@ class ClinicalPipeline:
                     spend(translation)
                     search_query = translation.value
                     generation_ms += watch.lap()
-                retrieval = self._retriever.search(search_query)
-                retrieval_ms = watch.lap()
-
-                if retrieval.low_retrieval_confidence:
-                    guidance = build_refusal(
-                        ResponseStatus.REFUSED_OUT_OF_SCOPE, language, red_flags
+                checked: CheckedDraft | None = None
+                if mode == "agent" and self._agent is not None:
+                    # 3a. The agent searches, checks thresholds and drafts with its tools; its
+                    # submission is checked against the passages its tools returned.
+                    outcome = self._agent.run(
+                        question=scrubbed, english_query=search_query if detected == "ha" else None
                     )
-                else:
-                    # 3. Draft in English from the passages, then check every claim.
-                    chunks = [found.chunk for found in retrieval.chunks]
-                    draft = self._generator.draft(scrubbed, chunks)
-                    spend(draft)
+                    calls.extend(outcome.model_calls)
+                    input_tokens += outcome.usage.input_tokens
+                    output_tokens += outcome.usage.output_tokens
+                    agent_trace = outcome.trace
                     generation_ms += watch.lap()
-                    checked = check_draft(draft.value, chunks, question=scrubbed)
-                    verification_ms += watch.lap()
+                    # Urgent measurements count as danger signs, after those in the question.
+                    red_flags = red_flags + [
+                        flag for flag in outcome.urgent_flags if flag not in red_flags
+                    ]
+                    checked = outcome.checked
+                    if checked is None:
+                        generation_error = outcome.error
+                        message = outcome.refusal_message
+                        guidance = build_refusal(
+                            outcome.refusal_status,
+                            language,
+                            red_flags,
+                            message=text(message, language) if message else None,
+                        )
+                else:
+                    retrieval = self._retriever.search(search_query)
+                    retrieval_ms = watch.lap()
+                    if retrieval.low_retrieval_confidence:
+                        guidance = build_refusal(
+                            ResponseStatus.REFUSED_OUT_OF_SCOPE, language, red_flags
+                        )
+                    else:
+                        # 3. Draft in English from the passages, then check every claim.
+                        chunks = [found.chunk for found in retrieval.chunks]
+                        draft = self._generator.draft(scrubbed, chunks)
+                        spend(draft)
+                        generation_ms += watch.lap()
+                        checked = check_draft(draft.value, chunks, question=scrubbed)
+                        verification_ms += watch.lap()
+                if checked is not None:
                     # 4. Translate only what passed, and check the translation too.
                     statements = checked.statements()
                     if language != "en" and statements:
@@ -353,6 +422,8 @@ class ClinicalPipeline:
                 input_tokens, output_tokens, sum(c.cost_usd for c in calls), audio_seconds
             ),
             model_calls=calls,
+            mode=mode,
+            agent_trace=agent_trace,
         )
 
 
@@ -362,6 +433,8 @@ def create_pipeline(
     *,
     max_retries: int = 3,
     llm: LLMProvider | None = None,
+    agent_llm: ToolCallingProvider | None = None,
+    agent_config: AgentConfig | None = None,
 ) -> ClinicalPipeline:
     """Build the pipeline from settings: the index on disk, the local model, the remote API."""
     if settings.inference_api_key is None:
@@ -374,8 +447,9 @@ def create_pipeline(
         max_retries=max_retries,
         timeout=60.0,
     )
+    index = index or CorpusIndex.load(PROCESSED_DIR)
     retriever = HybridRetriever(
-        index or CorpusIndex.load(PROCESSED_DIR),
+        index,
         load_local_embedder(settings.embedding_model, settings.model_cache_dir),
         min_dense_score=settings.min_retrieval_score,
         min_lexical_coverage=settings.min_lexical_coverage,
@@ -395,10 +469,21 @@ def create_pipeline(
     default: ASRProviderName = settings.asr_provider
     if not providers[default].is_available():
         default = "whisper"
+    # Agent mode only if enabled (or a provider is passed in, as the eval runner does). Its
+    # provider comes from AGENT_* settings, falling back to the answer provider's.
+    agent = None
+    if settings.enable_agent_mode or agent_llm is not None:
+        agent = ClinicalAgent(
+            agent_llm
+            or build_tool_provider(settings, max_retries=max_retries, openai_client=client),
+            ClinicalToolRegistry(retriever, index.chunks),
+            agent_config or AgentConfig.from_settings(settings),
+        )
     return ClinicalPipeline(
         retriever=retriever,
         generator=generator,
         asr_providers=providers,
         default_asr=default,
         prices=Prices.from_settings(settings),
+        agent=agent,
     )

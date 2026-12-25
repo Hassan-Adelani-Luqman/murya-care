@@ -54,6 +54,19 @@ class Settings(BaseSettings):
     anthropic_judge_effort: AnthropicEffort = "medium"
     anthropic_max_retries: int = Field(default=3, ge=0)
 
+    # Agent mode: a bounded tool-using agent instead of the fixed retrieve-then-draft step.
+    # Off unless enabled: each agent answer makes several model calls, more than Groq's free
+    # tier allows the public demo. Unset provider, model or effort inherit the settings above.
+    enable_agent_mode: bool = False
+    agent_llm_provider: LLMProviderName | None = None
+    agent_model: str | None = None
+    agent_effort: str | None = None
+    max_agent_steps: int = Field(default=5, ge=1, le=10)
+    max_tool_calls: int = Field(default=8, ge=1, le=20)
+    max_agent_correction_attempts: int = Field(default=1, ge=0, le=2)
+    agent_timeout_seconds: float = Field(default=25.0, gt=0, le=300)
+    agent_rate_limit_per_minute: int = Field(default=10, ge=1)
+
     # Runs locally through fastembed. Changing it means rebuilding the index.
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     model_cache_dir: Path = MODEL_CACHE_DIR

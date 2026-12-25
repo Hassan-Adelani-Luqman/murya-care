@@ -29,6 +29,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.services.agent import compact_trace
 from app.services.pipeline import PipelineResult
 from app.services.safety import scrub_pii
 
@@ -85,6 +86,10 @@ class QueryLog(Base):
     # Provider, model, effort, stop reason, tokens and cost of each model call. Never prompts
     # or answers. Added after the first release, so older rows have none.
     model_calls: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
+    # Agent mode only: which tools ran, which chunks they returned, and how the loop ended.
+    # Never tool arguments or text. Added after the first release, so older rows have none.
+    mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    agent_trace: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class FeedbackEntry(Base):
@@ -177,6 +182,8 @@ class AuditStore:
             output_tokens=result.cost.output_tokens,
             cost_usd=result.cost.usd,
             model_calls=[call.model_dump(mode="json") for call in result.model_calls],
+            mode=result.mode,
+            agent_trace=compact_trace(result.agent_trace) if result.agent_trace else None,
         )
         with self._session() as session:
             session.add(entry)

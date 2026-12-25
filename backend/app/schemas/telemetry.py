@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-Stage = Literal["normalize", "draft", "translate", "judge"]
+Stage = Literal["normalize", "draft", "translate", "judge", "agent"]
 CallError = Literal["refusal", "schema", "rate_limit", "api"]
 
 

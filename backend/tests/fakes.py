@@ -15,6 +15,7 @@ from app.schemas.clinical import (
     ResponseStatus,
     TriageLevel,
 )
+from app.services.agent import ClinicalAgent
 from app.services.asr.base import ASRProvider
 from app.services.asr.mock_asr import MockASRProvider
 from app.services.embeddings import HashEmbedder
@@ -96,6 +97,7 @@ def make_pipeline(
     min_dense_score: float = 0.32,
     mms_kenlm: ASRProvider | None = None,
     llm: LLMProvider | None = None,
+    agent: ClinicalAgent | None = None,
 ) -> ClinicalPipeline:
     client = cast(OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=fake)))
     ticks = count()
@@ -113,5 +115,6 @@ def make_pipeline(
         asr_providers=providers,
         default_asr="mock",
         prices=PRICES,
+        agent=agent,
         clock=lambda: next(ticks) / 1000,  # each reading is 1 ms later
     )

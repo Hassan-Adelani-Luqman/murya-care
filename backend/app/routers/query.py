@@ -13,7 +13,8 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from app.config import ASRProviderName
 from app.dependencies import Services, get_services
 from app.errors import ApiError
-from app.limits import limiter, write_limit
+from app.limits import check_agent_limit, limiter, write_limit
+from app.schemas.agent import AnswerMode
 from app.schemas.api import (
     QueryResponse,
     RetrievalTelemetry,
@@ -27,7 +28,7 @@ from app.schemas.api import (
 from app.schemas.clinical import ResponseLanguage
 from app.services.asr.base import ALLOWED_AUDIO_EXTENSIONS, MAX_AUDIO_BYTES
 from app.services.audit import Channel, new_id
-from app.services.pipeline import PipelineResult
+from app.services.pipeline import ClinicalPipeline, PipelineResult
 from app.services.tts import ATTRIBUTION
 
 router = APIRouter(prefix="/api/v1", tags=["query"])
@@ -50,6 +51,19 @@ AUDIO_TYPES = {
 }
 _LANGUAGES: tuple[str, ...] = get_args(ResponseLanguage)
 _ASR_PROVIDERS: tuple[str, ...] = get_args(ASRProviderName)
+_MODES: tuple[str, ...] = get_args(AnswerMode)
+
+
+def _allow_mode(request: Request, pipeline: ClinicalPipeline, mode: AnswerMode) -> None:
+    if mode != "agent":
+        return
+    if not pipeline.agent_enabled:
+        raise ApiError(
+            400,
+            "agent_mode_disabled",
+            "Agent mode is not enabled on this server. Use the standard mode.",
+        )
+    check_agent_limit(request)
 
 
 def _record(
@@ -102,6 +116,8 @@ def _response_fields(result: PipelineResult, query_id: str) -> dict[str, object]
         "detected_language": result.detected_language,
         "guidance": result.guidance,
         "telemetry": _telemetry(result),
+        "mode": result.mode,
+        "agent_trace": result.agent_trace,
     }
 
 
@@ -111,18 +127,21 @@ async def query_text(
     request: Request, body: TextQueryRequest, services: ServicesDep
 ) -> QueryResponse:
     pipeline = services.require_pipeline()
-    result = await run_in_threadpool(pipeline.answer_text, body.query, body.language_hint)
+    _allow_mode(request, pipeline, body.mode)
+    result = await run_in_threadpool(
+        pipeline.answer_text, body.query, body.language_hint, body.mode
+    )
     query_id = _record(services, result, "text", body.session_id)
     return QueryResponse.model_validate(_response_fields(result, query_id))
 
 
 async def _read_voice_form(
     request: Request,
-) -> tuple[bytes, str, ResponseLanguage | None, ASRProviderName | None]:
+) -> tuple[bytes, str, ResponseLanguage | None, ASRProviderName | None, AnswerMode]:
     if not request.headers.get("content-type", "").startswith("multipart/form-data"):
         raise ApiError(415, "unsupported_media_type", "Send the recording as multipart/form-data.")
     parser = MultiPartParser(
-        request.headers, request.stream(), max_files=1, max_fields=4, max_part_size=1024
+        request.headers, request.stream(), max_files=1, max_fields=5, max_part_size=1024
     )
     # Keep the whole recording in memory: by default Starlette spills uploads over 1 MB into a
     # temporary file, and raw audio must never be written to disk.
@@ -139,6 +158,7 @@ async def _read_voice_form(
         media_type = (upload.content_type or "").split(";")[0].strip().lower()
         hint = form.get("language_hint") or None
         provider = form.get("asr_provider") or None
+        mode = form.get("mode") or "pipeline"
     finally:
         await form.close()
 
@@ -155,11 +175,14 @@ async def _read_voice_form(
         raise ApiError(422, "invalid_language_hint", "language_hint must be 'en' or 'ha'.")
     if provider is not None and provider not in _ASR_PROVIDERS:
         raise ApiError(422, "invalid_asr_provider", "Unknown asr_provider.")
+    if mode not in _MODES:
+        raise ApiError(422, "invalid_mode", "mode must be 'pipeline' or 'agent'.")
     return (
         audio,
         filename,
         cast(ResponseLanguage | None, hint),
         cast(ASRProviderName | None, provider),
+        cast(AnswerMode, mode),
     )
 
 
@@ -178,6 +201,7 @@ async def _read_voice_form(
                             "audio": {"type": "string", "format": "binary"},
                             "language_hint": {"type": "string", "enum": list(_LANGUAGES)},
                             "asr_provider": {"type": "string", "enum": list(_ASR_PROVIDERS)},
+                            "mode": {"type": "string", "enum": list(_MODES)},
                         },
                     }
                 }
@@ -188,10 +212,11 @@ async def _read_voice_form(
 @limiter.limit(write_limit)
 async def query_voice(request: Request, services: ServicesDep) -> VoiceQueryResponse:
     pipeline = services.require_pipeline()
-    audio, filename, hint, provider = await _read_voice_form(request)
+    audio, filename, hint, provider, mode = await _read_voice_form(request)
+    _allow_mode(request, pipeline, mode)
     result = await run_in_threadpool(
         lambda: pipeline.answer_voice(
-            audio, filename=filename, language_hint=hint, asr_provider=provider
+            audio, filename=filename, language_hint=hint, asr_provider=provider, mode=mode
         )
     )
     if result.transcription is None:  # pragma: no cover - answer_voice always sets it

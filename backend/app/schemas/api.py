@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.agent import AgentTrace, AnswerMode
 from app.schemas.clinical import ClinicalGuidancePayload, ResponseLanguage
 from app.services.asr.base import TranscriptionResult
 from app.services.pipeline import MAX_QUESTION_CHARS, CostEstimate, StageTimings
@@ -26,6 +27,10 @@ class StrictBody(BaseModel):
 class TextQueryRequest(StrictBody):
     query: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
     language_hint: ResponseLanguage | None = None
+    mode: AnswerMode = Field(
+        default="pipeline",
+        description="pipeline: fixed retrieve-then-draft. agent: the bounded tool-using agent.",
+    )
     session_id: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9_-]{1,64}$",
@@ -72,6 +77,10 @@ class QueryResponse(BaseModel):
     detected_language: Literal["en", "ha", "other"]
     guidance: ClinicalGuidancePayload
     telemetry: Telemetry
+    mode: AnswerMode = "pipeline"
+    agent_trace: AgentTrace | None = Field(
+        default=None, description="The agent's steps and tool calls, in agent mode"
+    )
 
 
 class VoiceQueryResponse(QueryResponse):
@@ -130,6 +139,7 @@ class HealthResponse(BaseModel):
     corpus_chunks: int
     asr_providers: dict[str, bool]
     tts_languages: dict[str, bool]
+    agent_mode: bool = Field(default=False, description="Whether mode=agent is accepted")
     problems: list[str] = Field(description="Why the service is degraded, if it is")
 
 

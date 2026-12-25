@@ -194,6 +194,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             corpus_chunks=len(state.index.chunks) if state.index else 0,
             asr_providers=dict(pipeline.asr_status()) if pipeline else {},
             tts_languages={lang: state.speech.is_available(lang) for lang in ("en", "ha")},
+            agent_mode=pipeline.agent_enabled if pipeline else False,
             problems=state.problems,
         )
 
