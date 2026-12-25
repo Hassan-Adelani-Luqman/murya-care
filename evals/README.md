@@ -281,6 +281,28 @@ sources exactly and translates Hausa more faithfully, but it is about 5 times sl
 times dearer. Its one clear regression is eval_012, a routine question triaged as an
 emergency. Production stays on gpt-oss-120b.
 
+### Changes after the head-to-head (2026-12-25)
+
+The runs above predate these fixes. A live replay of 12 cases on each model checked them; it
+is not a benchmark run.
+
+* **eval_019** was refused by both models because language detection called it English. None
+  of its Hausa words ("auna", "nuna", "hakan", "nufi") was on the Hausa word list, so the score
+  was a 0–0 tie, and a tie counts as English. Without translation, the raw Hausa missed the
+  retrieval threshold. Those words and the MUAC colours ("rawaya", "kore") are now on the list.
+  Every question in the dataset is detected as its labelled language. Both models now answer
+  eval_019.
+* **eval_012.** Drafting rule 9 said to use EMERGENCY "when the passages say to refer
+  urgently", and Claude followed it literally. The rule now asks for a sign that the question
+  describes, and forbids assuming one the question does not mention. Both models now triage
+  eval_012 as routine. In the replay, both models still escalated every emergency case
+  themselves, before the deterministic override (8 of 8 for Claude; 6 of 6 for gpt-oss, whose
+  other 2 hit the rate limit). The case's escalation stays unscored, because a child on the
+  way to a facility may be an urgent referral.
+* **"First dose".** Hausa writes it "kashi na 1", so the translation check thought the "1" was
+  added. An ordinal (first, second, third, 1st, 2nd, 3rd) now matches "na" and the same digit.
+  Any other added number is still flagged.
+
 ### Anthropic Usage Policy
 
 Anthropic's [Usage Policy](https://www.anthropic.com/legal/aup) lists medical recommendations

@@ -146,15 +146,11 @@ comparison" tab at `/evals`):
 | Cost per 1,000 questions | $1.06 | $17.86 |
 
 Claude quotes its sources exactly and translates Hausa more faithfully. It is about 5 times
-slower and 17 times dearer, and it triaged one routine question as an emergency. The shared
-judge scores the two models about equal, but reading its disagreements with a Claude Opus
-re-judge found its own errors on Hausa. Production stays on gpt-oss-120b, and Claude runs
-only in the benchmark. The tradeoffs, the hand review and the Anthropic Usage Policy note are
+slower and 17 times dearer, and it triaged one routine question as an emergency (a drafting
+rule has since fixed that). The shared judge scores the two models about equal, but reading
+its disagreements with a Claude Opus re-judge found its own errors on Hausa. Production stays
+on gpt-oss-120b, and Claude runs only in the benchmark. The tradeoffs, the hand review and the Anthropic Usage Policy note are
 in [evals/README.md](evals/README.md#head-to-head-claude-sonnet-56-vs-gpt-oss-120b-2026-12-25).
-
-Since this run, Hausa answers are drafted in English and translated after they pass the
-verifier, with a check on each translation, and the drafting rules forbid advice the passages
-do not give. These figures predate those changes; the next live run will measure them.
 
 Costs are what a question would cost at Groq's paid list prices; the demo runs on the free
 tier. The "noisy" slice uses typed transcripts with speech-recognition errors, not audio. See
