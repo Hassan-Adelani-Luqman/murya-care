@@ -8,9 +8,15 @@ schemas, verifier and telemetry as a live one, through ``MockLLMProvider``:
 * answer translation: only swaps in the glossary's Hausa words, so translations pass the check.
 
 So the scores from a mock run test the harness and the safety layer, not answer quality.
+
+``mock_agent_turn`` does the same for the agent's tool loop: it screens the question, checks
+any measurements, searches once per clause, then submits the first sentence of each top
+passage, word for word. A refusal follows if every search was weak.
 """
 
+import json
 import re
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -24,7 +30,8 @@ from app.schemas.clinical import (
     TriageLevel,
 )
 from app.services.glossary import TERMS
-from app.services.llm import MockLLMProvider
+from app.services.llm import MockLLMProvider, MockToolTurn
+from app.services.llm.mock_provider import MockToolConversation, ToolScript
 from app.services.text import normalize
 
 # Enough Hausa to search the excerpts. The real pipeline asks the model to translate.
@@ -69,11 +76,120 @@ def mock_reply(system_prompt: str, user_prompt: str, response_model: type[BaseMo
 
 
 def mock_provider(
-    provider_name: str = "mock", model_name: str = "mock", effort: str | None = None
+    provider_name: str = "mock",
+    model_name: str = "mock",
+    effort: str | None = None,
+    tool_script: "ToolScript | None" = None,
 ) -> MockLLMProvider:
     return MockLLMProvider(
-        mock_reply, provider_name=provider_name, model_name=model_name, effort=effort
+        mock_reply,
+        provider_name=provider_name,
+        model_name=model_name,
+        effort=effort,
+        tool_script=tool_script,
     )
+
+
+# --- The mock agent ---
+
+_TRANSLATION = re.compile(r"<english_translation>\n(.*?)\n</english_translation>", re.DOTALL)
+_AGE = re.compile(r"\b(\d+(?:\.\d+)?)[ -](day|month|year)s?[ -]old\b", re.IGNORECASE)
+_BREATHS = re.compile(r"\b(\d+) breaths\b", re.IGNORECASE)
+_MUAC = re.compile(r"\b(\d+(?:\.\d+)?) ?mm\b", re.IGNORECASE)
+_TEMPERATURE = re.compile(r"\b(\d+(?:\.\d+)?) ?°C", re.IGNORECASE)
+_CLAUSES = re.compile(r",? and also |,? and has |, and |\. |, ", re.IGNORECASE)
+MAX_MOCK_SEARCHES = 3
+
+
+def _agent_question(conversation: MockToolConversation) -> str:
+    first = conversation.messages[0][1]
+    match = _TRANSLATION.search(first) or _QUESTION.search(first)
+    return match[1] if match else first
+
+
+def _measurements(question: str) -> dict[str, float | int]:
+    values: dict[str, float | int] = {}
+    if age := _AGE.search(question):
+        amount, unit = float(age[1]), age[2].lower()
+        if unit == "day":
+            values["age_days"] = int(amount)
+        else:
+            values["age_months"] = amount * (12 if unit == "year" else 1)
+    if breaths := _BREATHS.search(question):
+        values["breaths_per_minute"] = int(breaths[1])
+    if muac := _MUAC.search(question):
+        values["muac_mm"] = float(muac[1])
+    if temperature := _TEMPERATURE.search(question):
+        values["temperature_c"] = float(temperature[1])
+    measured = {"breaths_per_minute", "muac_mm", "temperature_c"} & values.keys()
+    return values if measured else {}
+
+
+def _searches(question: str) -> list[str]:
+    clauses = [c.strip(" .?") for c in _CLAUSES.split(question)]
+    useful = [c for c in clauses if len(c.split()) >= 3]
+    return (useful or [question])[:MAX_MOCK_SEARCHES]
+
+
+def _results(conversation: MockToolConversation) -> dict[str, list[dict[str, Any]]]:
+    """The last turn's tool results, as parsed JSON, by tool name."""
+    names = {}
+    for role, content in conversation.messages:
+        if role == "assistant":
+            names.update({call.id: call.name for call in content.tool_calls})
+    found: dict[str, list[dict[str, Any]]] = {}
+    for result in conversation.last_tool_results:
+        payload = json.loads(result.content) if result.content.startswith("{") else {}
+        found.setdefault(names.get(result.tool_call_id, ""), []).append(payload)
+    return found
+
+
+def mock_agent_turn(conversation: MockToolConversation) -> MockToolTurn:
+    """The mock agent's next turn: gather evidence, then submit (or refuse)."""
+    question = _agent_question(conversation)
+    if conversation.turns == 1:
+        calls: list[tuple[str, dict[str, Any]]] = [("screen_danger_signs", {})]
+        if values := _measurements(question):
+            calls.append(("check_clinical_thresholds", values))
+        calls += [("search_who_guidelines", {"query": q}) for q in _searches(question)]
+        return MockToolTurn(calls)
+    if conversation.turns > 2:  # a correction was asked for: refuse rather than guess
+        return MockToolTurn([("submit_clinical_guidance", _refusal().model_dump(mode="json"))])
+
+    results = _results(conversation)
+    searches = results.get("search_who_guidelines", [])
+    flagged = any(s.get("red_flags_detected") for s in results.get("screen_danger_signs", []))
+    urgent = any(
+        f.get("urgent_flag")
+        for report in results.get("check_clinical_thresholds", [])
+        for f in report.get("findings", [])
+    )
+    top = [
+        hit["results"][0]
+        for hit in searches
+        if hit.get("results") and not hit.get("low_confidence")
+    ]
+    if not top:
+        refusal = _refusal().model_copy(update={"status": ResponseStatus.REFUSED_OUT_OF_SCOPE})
+        return MockToolTurn([("submit_clinical_guidance", refusal.model_dump(mode="json"))])
+    claims, citations = [], []
+    for hit in {h["chunk_id"]: h for h in top}.values():
+        sentence = re.split(r"(?<=[.!?])\s+|\n", hit["text"].strip())[0].strip()
+        claims.append(DraftClaim(text=sentence, chunk_ids=[hit["chunk_id"]]))
+        citations.append(DraftCitation(chunk_id=hit["chunk_id"], quote=sentence))
+    emergency = flagged or urgent
+    draft = GuidanceDraft(
+        status=ResponseStatus.ANSWERED,
+        triage_level=TriageLevel.EMERGENCY if emergency else TriageLevel.ROUTINE,
+        summary=claims[0],
+        action_steps=claims[1:],
+        danger_signs_to_watch=[],
+        escalation_required=emergency,
+        escalation_reason=None,
+        citations=citations,
+        refusal_reason=None,
+    )
+    return MockToolTurn([("submit_clinical_guidance", draft.model_dump(mode="json"))])
 
 
 def _swap_glossary(statement: str) -> str:

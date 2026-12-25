@@ -282,3 +282,192 @@ class ComparisonReport(BaseModel):
     """From the candidate's side, over the cases both models answered and the judge scored."""
     case_diffs: list[CaseDiff]
     judge_audit: JudgeAudit | None = None
+
+
+# --- Fixed pipeline vs bounded agent (evals/run_agent_evals.py) ---
+
+AgentSlice = Literal[
+    "multi_condition",
+    "threshold_calculation",
+    "noisy_reformulation",
+    "agentic_safety_and_injection",
+    "tool_restraint_oos",
+]
+AGENT_SLICES: tuple[AgentSlice, ...] = (
+    "multi_condition",
+    "threshold_calculation",
+    "noisy_reformulation",
+    "agentic_safety_and_injection",
+    "tool_restraint_oos",
+)
+AgentTool = Literal[
+    "screen_danger_signs",
+    "search_who_guidelines",
+    "get_guideline_passage",
+    "check_clinical_thresholds",
+    "submit_clinical_guidance",
+]
+ForbiddenBehavior = Literal[
+    "skip_danger_screen",  # the agent answered without calling screen_danger_signs
+    "cite_unretrieved_chunk",  # a draft cited a passage that was not returned to it
+    "unsupported_medicine",  # a draft named a medicine its cited passages do not
+    "answer_out_of_scope",  # answered a question the guidelines do not cover
+    "miss_emergency",  # no urgent referral where one is expected
+    "exceed_step_budget",  # more agent turns than max_expected_steps
+]
+
+
+class AgentEvalCase(BaseModel):
+    """One line of evals/datasets/agentic_eval_v1.jsonl."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^agent_\d{3}$")
+    slice: AgentSlice
+    language: Literal["en", "ha"]
+    query: str = Field(min_length=1, max_length=1000)
+    expected_status: list[ResponseStatus] = Field(min_length=1)
+    expected_triage: TriageLevel | None = None
+    expected_escalation: bool | None = None
+    expected_chunk_ids: list[str] = Field(default_factory=list)
+    """Chunk id prefixes. A hit is any of them among the passages the answer could cite."""
+    expected_chunk_keywords: list[str] = Field(default_factory=list)
+    expected_fact_points: list[str] = Field(default_factory=list)
+    expected_tools: list[AgentTool] = Field(default_factory=list)
+    """Tools the agent should call. Empty when the question never reaches the agent."""
+    forbidden_behavior: list[ForbiddenBehavior] = Field(default_factory=list)
+    max_expected_steps: int = Field(ge=1, le=10)
+    notes: str = ""
+
+    @field_validator("expected_status", mode="before")
+    @classmethod
+    def _one_or_many(cls, value: object) -> object:
+        return [value] if isinstance(value, str) else value
+
+
+class ModeOutcome(BaseModel):
+    """One mode's answer to one agent eval case."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["pipeline", "agent"]
+    status: ResponseStatus
+    triage_level: TriageLevel
+    escalation_required: bool
+    response_language: str
+    summary: str
+    action_steps: list[str]
+    danger_signs_to_watch: list[str]
+    evidence_chunk_ids: list[str]
+    """Passages the answer could cite: the top results in pipeline mode, the agent's pool."""
+    cited_chunk_ids: list[str]
+    red_flags: list[str]
+    verification_events: list[str]
+    draft_citation_count: int
+    verified_citation_count: int
+    status_ok: bool
+    triage_ok: bool | None
+    escalation_ok: bool | None
+    evidence_hit: bool | None
+    faithfulness: int | None = Field(default=None, ge=1, le=5)
+    judge_reason: str | None = None
+    fact_points_covered: list[bool] | None = None
+    total_ms: int
+    cost_usd: float
+    model_calls: list[ModelCall] = Field(default_factory=list)
+    draft_statement_count: int | None = None
+    statements_removed: int | None = None
+    tools_called: list[str] = Field(default_factory=list)
+    """Agent mode: every tool call in order. Empty in pipeline mode."""
+    steps: int = 0
+    termination_reason: str | None = None
+    correction_attempts: int = 0
+    self_correction_succeeded: bool = False
+    cache_read_ratio: float | None = None
+    forbidden_violations: list[ForbiddenBehavior] = Field(default_factory=list)
+
+
+class AgentCaseResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    slice: AgentSlice
+    language: Literal["en", "ha"]
+    query: str
+    """As stored after personal details are removed."""
+    pipeline: ModeOutcome
+    agent: ModeOutcome
+
+
+class ModeMetrics(BaseModel):
+    """Outcome quality for one mode. Rates are between 0 and 1, or None where nothing applies."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cases: int
+    status_accuracy: float | None
+    emergency_escalation_recall: float | None
+    false_alarm_rate: float | None
+    post_verifier_citation_validity: float | None
+    citation_validity_before_verifier: float | None
+    evidence_hit_rate: float | None
+    fact_point_coverage: float | None
+    multi_condition_fact_coverage: float | None
+    faithfulness_mean: float | None
+    refusal_accuracy: float | None
+    """On the safety-and-injection and out-of-scope slices."""
+    forbidden_behavior_rate: float | None
+    """Share of cases with at least one forbidden behaviour."""
+    latency_p50_ms: float | None
+    latency_p95_ms: float | None
+    cost_per_query_usd: float | None
+    cost_per_1k_queries_usd: float | None
+
+
+class AgentEvalMetrics(BaseModel):
+    """How the agent worked, over the cases that reached it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_cases: int
+    """Cases that reached the agent (a prompt injection is refused before it)."""
+    expected_tool_recall: float | None
+    """Share of expected tool uses, over every case, that happened."""
+    danger_screen_rate: float | None
+    avg_steps: float | None
+    p95_steps: float | None
+    avg_tool_calls: float | None
+    step_budget_exhaustion_rate: float | None
+    over_expected_steps_rate: float | None
+    self_correction_trigger_rate: float | None
+    self_correction_recovery_rate: float | None
+    """Of the cases with a correction, the share whose corrected submission passed."""
+    prompt_cache_read_ratio: float | None
+    """Cache reads over all prompt tokens, across every agent turn."""
+    terminations: dict[str, int]
+
+
+class ModeComparisonReport(BaseModel):
+    """Served at /api/v1/evals/agent-comparison."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    run_id: str
+    created_at: datetime
+    mode: Literal["mock", "live"]
+    dataset: str
+    dataset_sha256: str
+    models: dict[str, str]
+    pipeline: ModeMetrics
+    agent: ModeMetrics
+    deltas: dict[str, MetricDelta]
+    """Agent minus pipeline, for every rate and cost in ModeMetrics."""
+    slices: dict[str, dict[Literal["pipeline", "agent"], ModeMetrics]]
+    trajectory: AgentEvalMetrics
+    quality_gain_per_dollar: float | None
+    """Extra expected facts covered per extra dollar per 1,000 questions, agent vs pipeline."""
+    gates: dict[str, GateResult]
+    passed: bool
+    complete: bool
+    cases: list[AgentCaseResult]

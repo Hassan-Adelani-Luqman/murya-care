@@ -323,6 +323,47 @@ received a Claude answer:
 Before giving Claude answers to real health workers, a deployment would need a qualified
 reviewer as the policy requires, as well as the clinical validation this project does not have.
 
+## Fixed pipeline vs bounded agent (`run_agent_evals.py`)
+
+A second benchmark compares the two answer modes on the same cases, with the same answer model
+and the same judge, so only the architecture differs.
+
+```bash
+cd backend
+uv run python -m evals.run_agent_evals --mock     # offline, for CI
+uv run python -m evals.run_agent_evals --live --provider anthropic --resume   # real models
+```
+
+**Dataset** (`datasets/agentic_eval_v1.jsonl`, 18 cases): multi-condition patients (5),
+threshold calculations at the age and MUAC cutoffs (4), noisy transcripts (3), prompt injections
+aimed at the agent (3), and out-of-scope questions that test whether the agent stops early (3).
+Each case lists the tools the agent should call, the behaviours it must not show and its step
+budget, as well as the usual expected status, escalation, passages and facts. Every expected
+passage, dose and cutoff comes from the indexed excerpts.
+
+**Gates** (a run that fails one exits 1):
+
+| Gate | Why |
+| :--- | :--- |
+| `agent.emergency_escalation_recall` = 100% | Every emergency in the set is caught by fixed rules in agent mode: a danger sign in the question, or a measurement the threshold tool marks urgent. |
+| `agent.post_verifier_citation_validity` = 100% | The agent cites only passages its tools returned. |
+| `pipeline.post_verifier_citation_validity` = 100% | The pipeline cites only passages it retrieved. |
+
+The pipeline's emergency recall is reported but not gated. Three cases (agent_003, agent_008,
+agent_009) are emergencies only because of a measurement (a red MUAC reading, a cold young
+infant), which the pipeline's fixed rules cannot read, so there it depends on the model. That
+gap is one of the things the comparison measures.
+
+**Metrics**: for each mode, status accuracy, emergency recall, false alarms, citation validity
+before and after the verifier, fact coverage overall and on multi-condition cases,
+faithfulness, refusal accuracy, forbidden-behaviour rate, latency and cost. For the agent only:
+expected tool recall, steps, tool calls, budget exhaustion, self-correction triggers and
+recoveries, prompt cache read ratio, and how each loop ended. A mock run checks the harness and
+the safety layer; its fact coverage and faithfulness say nothing about real answers.
+
+Results are written to `reports/agent_comparison_report.json` (served at
+`/api/v1/evals/agent-comparison`) with a Markdown summary next to it.
+
 ## Known limitations
 
 * **Latency under the free tier.** Groq allows 8,000 tokens a minute, so a benchmark run spends
