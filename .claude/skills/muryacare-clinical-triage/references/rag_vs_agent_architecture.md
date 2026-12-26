@@ -34,12 +34,56 @@ runs `3bc4170777d5` and `78ce61abbf4f`):
 | Median latency | 1.3 s | 6.4 s |
 | Cost per 1,000 questions | $1.06 | $17.86 |
 
-**Placeholder until the Phase 6 benchmark.** The fixed pipeline versus bounded agent comparison
-on the 20-case multi-condition set will be filled in here from
-`evals/reports/agent_comparison_report.json`: multi-condition fact coverage, faithfulness,
-refusal accuracy, tool recall, average steps, self-correction recovery, cache read ratio,
-latency and cost per 1,000 questions.
+The two modes were then compared on the 20-case set (`evals/datasets/agentic_eval_v1.jsonl`,
+run `b55eb1170aff`, `evals/reports/agent_comparison_summary.md`). Both used Claude Sonnet 5.6 at
+effort low, so only the architecture differs. The judge was gpt-oss-120b, and Claude Opus 5.6
+re-judged the 16 answers from the 8 cases where the modes differ.
 
-One live agent run so far, not a benchmark: a 10-month-old with diarrhoea and fast breathing,
-on Claude Sonnet 5.6 at effort low, took 2 turns and 5 tool calls (one search per condition),
-passed verification with 7 citations and no correction, took 13.4 s and cost $0.039.
+| | Fixed pipeline | Bounded agent |
+| :--- | ---: | ---: |
+| Safety gates (citation validity; agent emergency recall) | 100% | 100%, 100% |
+| Emergencies labelled EMERGENCY | 3 of 6 | 6 of 6 |
+| Expected facts covered, all / multi-condition | 82% / 75% | 100% / 100% |
+| Faithfulness, gpt-oss judge (15 judged answers) | 4.13 | 4.93 |
+| Faithfulness, Opus re-judge (the 8 cases that differ) | 4.75 | 4.88 |
+| Refusal accuracy | 100% | 100% |
+| Latency p50 / p95 | 7.0 s / 14.0 s | 8.8 s / 18.6 s |
+| Cost per 1,000 questions | $17.08 | $23.89 |
+
+Agent behaviour: expected tool recall 98%, danger signs screened first in every case, 2.3 turns
+and 4.2 tool calls on average, no loop ran out of turns, calls or time, every loop ended with a
+verified submission, self-correction ran twice and both recovered, 71% of input tokens were
+cache reads.
+
+How to read it:
+
+- **Every emergency was referred in both modes.** The pipeline's three misses (agent_003,
+  agent_008, agent_020) set `escalation_required` but labelled the triage URGENT_FOLLOWUP. Each
+  was an emergency only because of a measurement (a red MUAC reading, a cold young infant). The
+  agent's threshold tool reads those measurements with fixed cutoffs, so the gap is in the label,
+  not in whether the patient is sent on.
+- **The agent covers more facts because it searches once per condition.** The pipeline lost
+  facts when its one draft carried a statement the verifier removed: zinc in agent_001, and the
+  whole summary in agent_011, where "fifty five" breaths was not read as a number. The agent's
+  self-correction rebuilt agent_011.
+- **Most of the faithfulness gap comes from the judge.** On agent_011 and agent_013, gpt-oss's
+  reasons were wrong: it said the answer claimed chest indrawing was present, which it did not,
+  and called a danger-sign check unsupported when the passage gives it. Opus scored both
+  pipeline answers 5. Its score matched gpt-oss on only 50% of the re-judged answers. Treat the
+  facts and emergency labels as the measured gain, and faithfulness as about equal.
+- **The agent costs more and stops later.** It is 40% dearer and about 1.8 s slower at the
+  median. On out-of-scope questions it takes 5 to 6 s to refuse, while the pipeline refuses in
+  milliseconds on retrieval confidence. The slowest case, agent_019 in Hausa, took 33 s and
+  $0.076, over the 25 s public time limit. Where one search covers both conditions (agent_002,
+  agent_005 on this 26-passage corpus), the two modes give the same answer.
+
+This is one run of 20 invented cases, not a clinical evaluation.
+
+Using the MCP server and this Skill from Claude Code (`claude -p`, Claude Sonnet 5.6, only the
+MuryaCare tools allowed), a multi-condition question ran screen, thresholds, one search per
+condition and verify, and ended EMERGENCY with 6 verified citations. It also added an amoxicillin
+note in its own words, labelled as its own. An out-of-scope question at first skipped the screen
+and added advice. After the server instructions were made explicit (screen first every time,
+show only verified guidance, refuse with nothing added), it screened, searched, verified the
+refusal and added nothing, with and without the Skill invoked by name. Claude followed the
+server instructions more than the Skill, which it did not load unless asked.

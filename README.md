@@ -156,6 +156,32 @@ Costs are what a question would cost at Groq's paid list prices; the demo runs o
 tier. The "noisy" slice uses typed transcripts with speech-recognition errors, not audio. See
 [evals/README.md](evals/README.md) for the metrics, the judge rubric and its calibration.
 
+### Fixed pipeline vs bounded agent
+
+A second set of 20 cases (multi-condition patients, measurements at the cutoffs, noisy
+transcripts, injections aimed at the agent, out-of-scope questions, two in Hausa) compares the
+fixed pipeline with the bounded agent, both on `claude-sonnet-5-6` at effort `low`
+([agent_comparison_summary.md](evals/reports/agent_comparison_summary.md), and the "Agent vs
+RAG" tab at `/evals`):
+
+| | Fixed pipeline | Bounded agent |
+|---|---|---|
+| Safety gates (citation validity; agent emergency recall) | pass | pass |
+| Emergencies labelled EMERGENCY | 3 of 6 | 6 of 6 |
+| Expected facts covered, all / multi-condition | 82% / 75% | 100% / 100% |
+| Faithfulness, shared judge / Claude Opus re-judge of the 8 cases that differ | 4.13 / 4.75 | 4.93 / 4.88 |
+| Latency p50 / p95 | 7.0 s / 14.0 s | 8.8 s / 18.6 s |
+| Cost per 1,000 questions | $17.08 | $23.89 |
+
+The pipeline referred every emergency, but labelled three that depend on a measurement
+(a red MUAC reading, a cold young infant) as urgent follow-up. The agent's threshold tool
+classifies those with fixed cutoffs, and searching once per condition gave it every expected
+fact. The faithfulness gap is mostly the shared judge's errors, which the Opus re-judge did not
+repeat. The agent costs 40% more and is slower, most of all on Hausa (33 s on one case) and on
+questions it should refuse. Agent mode is off on the public demo. The reasoning on when to use
+each mode is in the [Skill reference](.claude/skills/muryacare-clinical-triage/references/rag_vs_agent_architecture.md),
+and the hand review is in [evals/README.md](evals/README.md#results-run-b55eb1170aff-2026-12-26).
+
 ## Safety, privacy and clinical limitations
 
 **Clinical**
