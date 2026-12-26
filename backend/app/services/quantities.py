@@ -200,18 +200,34 @@ _MINUTE_WORDS = frozenset("minute minutes min mins minti mintuna".split())
 _PER = frozenset("a per each every in one 1 daya kowane kowace cikin".split())
 
 
-def _read_breathing_rates(tokens: list[str], numbers: list[_Number]) -> None:
-    """A count with a breathing word just before it and "a minute" after it is breaths.
+# How far back a breathing word may be: "breathing too fast like fifty five a minute".
+_BREATH_LOOKBACK = 6
 
-    Hausa says "numfashi sau 55 a minti" (breathing 55 times a minute), and English
-    "breathing 55 times a minute", so the count would otherwise read as times or minutes.
-    "Breathing stopped for 5 minutes" stays minutes, because the minute word follows the
-    number directly.
+
+def _breathing_word_before(tokens: list[str], number: _Number, taken: set[int]) -> bool:
+    """True if a breathing word comes shortly before the number, with no other number between."""
+    for j in range(number.start - 1, max(-1, number.start - 1 - _BREATH_LOOKBACK), -1):
+        if j in taken:
+            return False
+        if tokens[j] in _BREATH_WORDS:
+            return j - 1 not in taken  # "40 breaths": the word is the 40's unit
+    return False
+
+
+def _read_breathing_rates(tokens: list[str], numbers: list[_Number]) -> None:
+    """A count with a breathing word shortly before it and "a minute" after it is breaths.
+
+    Hausa says "numfashi sau 55 a minti" (breathing 55 times a minute), English
+    "breathing 55 times a minute", and speech "breathing too fast like fifty five a minute",
+    so the count would otherwise read as times or minutes. "Breathing stopped for 5
+    minutes" stays minutes, because the minute word follows the number directly. A breathing
+    word counts only for the first number after it.
     """
+    taken = {j for number in numbers for j in range(number.start, number.end + 1)}
     for number in numbers:
         if number.unit not in (None, "times", "minute"):
             continue
-        if not _BREATH_WORDS.intersection(tokens[max(0, number.start - 3) : number.start]):
+        if not _breathing_word_before(tokens, number, taken):
             continue
         for j in range(number.end + 1, min(number.end + 5, len(tokens))):
             if tokens[j] in _MINUTE_WORDS:

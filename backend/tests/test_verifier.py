@@ -300,6 +300,8 @@ def test_ages_and_symptom_durations_may_come_from_the_question(retrieved: list[C
         "A 4 month old breathing 55 breaths per minute with diarrhoea. Zinc dose?",
         # The benchmark's eval_015 gives the rate in Hausa: "breathing 55 times a minute".
         "Jariri dan wata hudu yana zawo kuma yana numfashi sau hamsin da biyar a minti daya.",
+        # The agent benchmark's agent_011 gives the rate as speech, the breathing word further back.
+        "uh the baby um coughing and breathing too fast like fifty five a minute she's 4 months",
     ],
 )
 def test_patient_measurements_may_come_from_the_question(
@@ -742,6 +744,18 @@ DAY = 24 * 60
         ("breathing 55 times a minute", {(Fraction(55), "breath")}),
         ("numfashi 55 a minti", {(Fraction(55), "breath")}),
         ("breathing stopped for 5 minutes", {(Fraction(5), "minute")}),
+        ("breathing too fast like fifty five a minute", {(Fraction(55), "breath")}),
+        ("tana numfashi da sauri kamar sau hamsin da biyar a minti", {(Fraction(55), "breath")}),
+        # The breathing word belongs to the 40, so the later count is not a rate.
+        (
+            "breathing 40 breaths, then 3 times a minute",
+            {(Fraction(40), "breath"), (Fraction(3), "times")},
+        ),
+        # Too far back to be about the count.
+        (
+            "breathing is fine but she has been coughing and crying 5 times a minute",
+            {(Fraction(5), "times")},
+        ),
         ("one of these signs", set()),
         ("the 2nd dose", set()),
         ("kwana goma sha huɗu", {(Fraction(14 * DAY), "minute")}),
