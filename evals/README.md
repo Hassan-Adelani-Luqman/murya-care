@@ -407,9 +407,11 @@ Read by hand:
   instead of EMERGENCY. Each is an emergency only because of a measurement. The agent's
   threshold tool classifies these with fixed cutoffs.
 * **Facts lost to the verifier.** In agent_001 the pipeline's zinc statement had a number the
-  verifier could not match and was removed (2 of 3 facts). In agent_011 the summary was removed
-  because "fifty five" breaths was not parsed as 55. The agent asked for a correction and
-  rebuilt the answer.
+  verifier could not match and was removed (2 of 3 facts). In agent_011 the question said
+  "breathing too fast like fifty five a minute", and the breathing word was too far from the
+  number for the parser to read it as 55 breaths, so the summary repeating the rate was removed.
+  The agent asked for a correction and rebuilt the answer. The parser has since been fixed;
+  this run predates the fix.
 * **The shared judge was wrong on two of its low scores.** gpt-oss gave the pipeline 1 on
   agent_011 for "claiming chest indrawing is present", which the answer does not do, and 2 on
   agent_013 for a danger-sign check that the passage does give. On agent_001 and agent_009 it

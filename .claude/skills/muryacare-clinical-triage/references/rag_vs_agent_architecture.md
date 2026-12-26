@@ -64,8 +64,9 @@ How to read it:
   not in whether the patient is sent on.
 - **The agent covers more facts because it searches once per condition.** The pipeline lost
   facts when its one draft carried a statement the verifier removed: zinc in agent_001, and the
-  whole summary in agent_011, where "fifty five" breaths was not read as a number. The agent's
-  self-correction rebuilt agent_011.
+  whole summary in agent_011, where the question's "breathing too fast like fifty five a minute"
+  was not read as a breathing rate (fixed since this run). The agent's self-correction rebuilt
+  agent_011.
 - **Most of the faithfulness gap comes from the judge.** On agent_011 and agent_013, gpt-oss's
   reasons were wrong: it said the answer claimed chest indrawing was present, which it did not,
   and called a danger-sign check unsupported when the passage gives it. Opus scored both
